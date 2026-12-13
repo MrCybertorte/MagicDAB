@@ -1112,6 +1112,8 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
                   </button>
                   <strong>{t('txdb_info_title')}</strong>
                   <p>{t('txdb_info_text')}</p>
+                  <p><strong>{t('txdb_info_attribution')}</strong></p>
+                  <p>{t('txdb_info_status')}</p>
                   <a href="https://www.dablist.org/" target="_blank" rel="noopener noreferrer">
                     {t('txdb_info_link')}
                   </a>

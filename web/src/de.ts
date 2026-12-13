@@ -1095,6 +1095,8 @@ export const de = {
   txdb_info_close: "Schließen",
   txdb_info_title: "Datenquelle",
   txdb_info_text: "Die TII-Senderdatenbank basiert auf Daten von DABLIST / FMLIST. Die Daten werden online abgerufen und zur Senderidentifikation in MagicDAB verwendet. Einträge können unvollständig oder veraltet sein. Für Richtigkeit und Vollständigkeit wird keine Gewähr übernommen.",
+  txdb_info_attribution: "TII data by fmlist.org",
+  txdb_info_status: "Nur Prototyp: Die Erlaubnis für den Zugriff durch MagicDAB, automatisierte Downloads, Speicherung und Anzeige der Daten sowie die geltenden Lizenzbedingungen sind mit FMLIST / DABLIST noch nicht geklärt. Die Online-Aktualisierung wird manuell durch einen Administrator ausgelöst und erfolgt nicht automatisch bei Installation oder Programmstart. Dieser Endpunkt darf erst nach schriftlicher Freigabe und Klärung der Nutzungsbedingungen produktiv verwendet werden.",
   txdb_info_link: "DABLIST öffnen",
   set_txdb_hint: "Eine CSV-Liste mit DAB-Senderstandorten, Spalten durch Semikolon getrennt.",
   tii_map_topo: "Topografisch",

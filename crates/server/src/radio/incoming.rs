@@ -514,7 +514,7 @@ impl Radio {
                 self.notice(client, "info", "txdb_download_started");
 
                 std::thread::spawn(move || {
-                    const URL: &str = "https://www.dablist.org/AbracaDABra/AbracaDABra_dabtx_data.php";
+                    const URL: &str = "https://dablist.org/MagicDAB/MagicDAB_dabtx_data.php";
 
                     let result = (|| -> Result<String, String> {
                         let mut resp = ureq::get(URL)
