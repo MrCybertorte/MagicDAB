@@ -5,7 +5,7 @@ import { useT } from '../i18n'
 import { ViewHeader, CacheTag, Logo } from '../components/common'
 import { Metric, NowDetails } from '../components/NowDetails'
 import { JournalineList, journalineSources, openJournaline } from '../components/Journaline'
-import { downloadText, fmMhz, formatDuration, hex, mhz } from '../util'
+import { ANNOUNCEMENT_TYPES, downloadText, fmMhz, formatDuration, hex, mhz } from '../util'
 import { send, downloadFile } from '../ws'
 import type { Ensemble, Service, Subchannel } from '../types'
 
@@ -159,7 +159,7 @@ function ServiceDetails({ s, ens, sub }: { s: Service; ens: Ensemble; sub: (id: 
     ['ECC', hex(s.ecc ?? ens.ecc ?? 0, 2) + (s.countryName ? ` ${s.countryName}` : '')],
     [t('pty'), s.ptyName ? s.ptyName + (s.ptyDynamic ? ` (${t('ens_dynamic')})` : '') + (s.ptyNowName ? `, ${t('pty_now').replace('{s}', s.ptyNowName)}` : '') : ''],
     [t('language'), s.language ?? ''],
-    [t('announcements'), s.asu.join(', ')],
+    [t('announcements'), s.asu.map((a) => (ANNOUNCEMENT_TYPES.indexOf(a) >= 0 ? t(`ann_${ANNOUNCEMENT_TYPES.indexOf(a)}`) : a)).join(', ')],
     [t('ens_long_label'), s.long ?? ''],
   ]
   return (

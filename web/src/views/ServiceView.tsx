@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Globe, ImageOff, Link2, ListTree, Loader2, Lock, Megaphone, Music2, Network } from 'lucide-react'
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Globe, ImageOff, Link2, ListTree, Loader2, Lock, Megaphone, Music2, Network, Tags } from 'lucide-react'
 import { useStore, useChannelAllowed, followedLabel } from '../store'
 import type { SlideProgress } from '../store'
 import { useT } from '../i18n'
@@ -448,25 +448,42 @@ function ServicePanel({ svc }: { svc?: Service }) {
   const slideLink = safeUrl(slide?.clickThroughUrl)
   const tags = dls?.tags ?? []
   const tag = (name: string) => tags.find((x) => x.name === name)?.text
+  // DL Plus: the common tags by name, every other one under its own (INFO.DATE_TIME,
+  // INFO.WEATHER, PHONE.STUDIO...)
+  const named: [string, string][] = [
+    ['ITEM.TITLE', t('title')],
+    ['ITEM.ARTIST', t('artist')],
+    ['ITEM.ALBUM', t('album')],
+    ['PROGRAMME.NOW', t('now')],
+    ['PROGRAMME.NEXT', t('next')],
+    ['PROGRAMME.HOST', t('host')],
+  ]
   const fields: [string, string | undefined][] = [
-    [t('title'), tag('ITEM.TITLE')],
-    [t('artist'), tag('ITEM.ARTIST')],
-    [t('album'), tag('ITEM.ALBUM')],
-    [t('now'), tag('PROGRAMME.NOW')],
-    [t('next'), tag('PROGRAMME.NEXT')],
-    [t('host'), tag('PROGRAMME.HOST')],
+    ...named.map(([name, label]): [string, string | undefined] => [label, tag(name)]),
+    ...tags
+      .filter((x) => x.text && x.name !== 'DUMMY' && x.name !== 'RFU' && !named.some(([name]) => name === x.name))
+      .map((x): [string, string] => {
+        // (a name of its own where the dictionaries have one, else the DL Plus one)
+        const key = `dlp_${x.name.toLowerCase().replace(/\./g, '_')}`
+        const label = t(key)
+        return [label !== key ? label : x.name, x.text]
+      }),
   ]
   const stereo = fmt ? (fmt.stereo ? 'STEREO' : 'MONO') : null
   const coding = fmt?.sampleRate ? audioCoding(fmt) : undefined
   const hasLinking = svc.linking.links.length > 0 || svc.linking.frequencies.length > 0 || svc.linking.ensembles.length > 0
+  // (in a box like the DLS, with an icon of its own: the tags of the text)
   const dlPlus = fields.some(([, v]) => v) && (
-    <div className="dlplus">
-      {fields.filter(([, v]) => v).map(([k, v]) => (
-        <div key={k} style={{ display: 'contents' }}>
-          <span className="k">{k}:</span>
-          <span>{v}</span>
-        </div>
-      ))}
+    <div className="dls" title={t('dl_plus')}>
+      <Tags />
+      <div className="dlplus">
+        {fields.filter(([, v]) => v).map(([k, v], i) => (
+          <div key={`${i}${k}`} style={{ display: 'contents' }}>
+            <span className="k">{k}:</span>
+            <span>{v}</span>
+          </div>
+        ))}
+      </div>
     </div>
   )
   const ptyShown = !!(svc.ptyName && svc.pty)
@@ -577,12 +594,12 @@ function ServicePanel({ svc }: { svc?: Service }) {
           <span>{data.visText}</span>
         </div>
       )}
-      <JournalineCard svc={svc} />
       {!dls?.text && !(useRadioDns && data?.visText) && <div className="dls empty" />}
       {mobile ? (
         // (DL Plus in sight as on a computer: under Details nobody found it)
         <>
           {dlPlus}
+          <JournalineCard svc={svc} />
           {hasLinking && (
             <details className="sp-details">
               <summary>{t('details')}</summary>
@@ -593,6 +610,7 @@ function ServicePanel({ svc }: { svc?: Service }) {
       ) : (
         <>
           {dlPlus}
+          <JournalineCard svc={svc} />
           <LinkingInfo linking={svc.linking} cacheTime={cacheTime} />
         </>
       )}

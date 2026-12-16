@@ -1577,6 +1577,8 @@ input[type='range'] {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 4px 10px;
+  flex: 1;
+  min-width: 0;
 }
 
 .dlplus .k {
