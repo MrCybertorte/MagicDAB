@@ -288,6 +288,8 @@ pub struct Radio {
     samples_off: Arc<AtomicBool>,
     /// The SoapySDR receivers' list as last sent (its search runs in the background).
     soapy_list_sent: u64,
+    /// The tuner's gain (index, dB) when the TII window last started again.
+    tii_gain: Option<(usize, Option<f32>)>,
     /// The DTR-100's TII reading last taken (`dongle_tii`).
     dongle_tii_seen: u64,
     /// The dongle's SPI collection (radio/device.rs dongle_data): the
@@ -672,6 +674,7 @@ impl Radio {
             samples_at: Arc::new(AtomicU64::new(0)),
             samples_off: Arc::new(AtomicBool::new(false)),
             soapy_list_sent: 0,
+            tii_gain: None,
             dongle_tii_seen: 0,
             dongle_spi: None,
             dongle_spi_done: HashMap::new(),
@@ -1439,8 +1442,29 @@ impl Radio {
 
     // ------------------------------------------------------------------ periodic work
 
+    /// A gain change of the tuner of `TII_GAIN_STEP_DB` or more (its gain
+    /// search, the AGC moving far) spoils the TII of the null symbol it falls
+    /// in: the receiver starts its window again.
+    fn tii_gain_tick(&mut self) {
+        let status = self.device.status();
+        let Some(index) = status.gain_index else {
+            self.tii_gain = None;
+            return;
+        };
+        let now = (index, status.gain_db);
+        match self.tii_gain {
+            Some(from) if !tii_gain_moved(from, now) => {}
+            Some(_) => {
+                self.rx.send(RxCommand::TiiGainChanged);
+                self.tii_gain = Some(now);
+            }
+            None => self.tii_gain = Some(now),
+        }
+    }
+
     fn tick(&mut self) {
         self.check_overload();
+        self.tii_gain_tick();
         // (a search for SoapySDR receivers finished with another list)
         let found = magicdab_sdr::soapy_list_changes();
         if found != self.soapy_list_sent {
@@ -1853,4 +1877,37 @@ pub fn spawn(mut radio: Radio) -> (Sender<Command>, std::thread::JoinHandle<()>)
     radio.tell_app();
     let h = std::thread::Builder::new().name("radio".into()).spawn(move || radio.run(rx)).expect("radio thread");
     (tx, h)
+}
+
+/// The smallest gain step that restarts the TII window. A step inside a null
+/// symbol smears each carrier into its neighbours by about (amplitude ratio - 1)
+/// / (pi x carriers apart): a 1.3 dB step of the AGC (every half a minute on a
+/// strong signal, 2026-12-16) by -32 dB in one frame of the window's 256, far
+/// under any code; the gain search's 3 and 7 dB steps by -30 and -15 dB, the
+/// latter enough for a code of no transmitter. With every small step the
+/// window started again, and the weaker codes went for half a minute.
+const TII_GAIN_STEP_DB: f32 = 3.0;
+
+/// The gain moved from `from` (index, dB) to `now` by `TII_GAIN_STEP_DB` or
+/// more; without dB (a device that does not tell), by any step.
+fn tii_gain_moved(from: (usize, Option<f32>), now: (usize, Option<f32>)) -> bool {
+    match (from.1, now.1) {
+        (Some(a), Some(b)) => (a - b).abs() >= TII_GAIN_STEP_DB - 0.05,
+        _ => from.0 != now.0,
+    }
+}
+
+#[cfg(test)]
+mod tii_gain_tests {
+    use super::tii_gain_moved;
+
+    #[test]
+    fn small_steps_keep_the_tii_window() {
+        assert!(!tii_gain_moved((4, Some(28.5)), (1, Some(27.2))));
+        assert!(!tii_gain_moved((4, Some(28.5)), (6, Some(29.7))));
+        assert!(tii_gain_moved((4, Some(28.5)), (8, Some(31.5))));
+        assert!(tii_gain_moved((10, Some(36.4)), (4, Some(28.5))));
+        assert!(tii_gain_moved((4, None), (5, None)));
+        assert!(!tii_gain_moved((4, None), (4, None)));
+    }
 }

@@ -308,6 +308,8 @@ pub enum RxCommand {
     Spectrum(bool),
     TiiMode(TiiMode),
     TiiIntegration(usize),
+    /// The tuner's gain changed: the TII window starts again.
+    TiiGainChanged,
     /// Decode SPI data services of the ensemble automatically.
     DataServices(bool),
     /// Emit the original encoded audio of a service (recording).
@@ -1014,6 +1016,7 @@ impl Core {
                 }
                 RxCommand::TiiMode(m) => self.tii.mode = m,
                 RxCommand::TiiIntegration(n) => self.tii.integration = n.clamp(2, 128),
+                RxCommand::TiiGainChanged => self.tii.gain_changed(),
                 RxCommand::BackgroundPad(on) => {
                     self.background_pad = on;
                     if !on {
