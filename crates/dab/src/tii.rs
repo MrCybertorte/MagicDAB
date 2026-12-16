@@ -102,21 +102,13 @@ struct Half {
     /// Power of the first and of the second carrier of each pair (the four blocks).
     first: Vec<f64>,
     second: Vec<f64>,
-    null_power: f64,
     frames: usize,
 }
 
 impl Half {
     fn new() -> Self {
         let zero = Complex32::new(0.0, 0.0);
-        Half {
-            acc: vec![zero; 4 * PAIRS],
-            acc_own: vec![zero; 4 * PAIRS],
-            first: vec![0.0; PAIRS],
-            second: vec![0.0; PAIRS],
-            null_power: 0.0,
-            frames: 0,
-        }
+        Half { acc: vec![zero; 4 * PAIRS], acc_own: vec![zero; 4 * PAIRS], first: vec![0.0; PAIRS], second: vec![0.0; PAIRS], frames: 0 }
     }
 
     fn add(&mut self, o: &Half) {
@@ -124,7 +116,6 @@ impl Half {
         self.acc_own.iter_mut().zip(&o.acc_own).for_each(|(a, b)| *a += b);
         self.first.iter_mut().zip(&o.first).for_each(|(a, b)| *a += b);
         self.second.iter_mut().zip(&o.second).for_each(|(a, b)| *a += b);
-        self.null_power += o.null_power;
         self.frames += o.frames;
     }
 
@@ -268,9 +259,6 @@ impl TiiDecoder {
                 h.second[i] += b.norm_sqr() as f64;
             }
         }
-        // (the four blocks are the 1536 active carriers)
-        let pw: f64 = STARTS.iter().flat_map(|&k| null_fft[k..k + 384].iter()).map(|c| c.norm_sqr() as f64).sum();
-        h.null_power += pw / (4.0 * 384.0);
         h.frames += 1;
         self.parity ^= 1;
         self.frames += 1;
@@ -336,7 +324,6 @@ impl TiiDecoder {
         // (per carrier, averaged over the blocks and frames)
         let n = (8 * frames.max(1)) as f64;
         let carriers: Vec<f32> = on.first.iter().zip(&on.second).map(|(a, b)| ((a + b) / n) as f32).collect();
-        let null_mean = (on.null_power / frames.max(1) as f64) as f32;
         // (a comb gives one code: the stronger of the two ways)
         let mut codes = Vec::new();
         let merge = |codes: &mut Vec<TiiCode>, found: Vec<TiiCode>| {
@@ -376,7 +363,7 @@ impl TiiDecoder {
         codes.retain(|c| self.prev.contains(&(c.main, c.sub)));
         self.prev = now;
         for c in codes.iter_mut() {
-            c.snr_db = own_snr(c.main, c.sub, &carriers, null_mean);
+            c.snr_db = own_snr(c.main, c.sub, &carriers);
         }
         Some(codes)
     }
@@ -551,29 +538,34 @@ fn drop_leakage(codes: &mut Vec<TiiCode>) {
 }
 
 /// Power of a TII carrier over a data carrier of the same transmitter, in dB.
-/// Measured: two recordings of different networks (one transmitter, and one
-/// strong with two weak) and one of them with added noise from 20 to 7 dB SNR,
-/// against the multiplex SNR: 3.0 to 3.7 dB lower, the same at every level.
+/// Measured (2026-12-13, noise from the unused pairs): two recordings of
+/// different networks (four transmitters at 26 dB, and one strong with two weak
+/// at 18 dB), with added noise down to 10 dB: the codes summed came within 1 dB
+/// of the multiplex SNR at every level.
 pub const TII_CARRIER_DB: f32 = -3.0;
 
 /// A transmitter's own SNR from its TII carriers: their mean power (the pairs
-/// of its pattern) less the noise there (the median pair: most pairs are
-/// unused), over the mean power of the null symbol. Power rather than the
-/// coherent pair sums of the detection: those lose part of the signal where
-/// the channel phase drifts, and the loss depends on the channel.
-fn own_snr(main: u8, sub: u8, carriers: &[f32], null_mean: f32) -> Option<f32> {
-    if null_mean <= 0.0 || sub >= 24 {
+/// of its pattern) less the noise there, over that noise (the median pair: most
+/// pairs are unused). Power rather than the coherent pair sums of the detection:
+/// those lose part of the signal where the channel phase drifts, and the loss
+/// depends on the channel. Not over the mean power of the null symbol: that
+/// holds the TII carriers too (32 of 1536 a code), so a strong transmitter
+/// never came out over 19.8 dB, while the multiplex SNR (since 0.3.87 without
+/// the TII) went on to 30 dB: the rest showed as "signal without TII".
+fn own_snr(main: u8, sub: u8, carriers: &[f32]) -> Option<f32> {
+    if sub >= 24 {
         return None;
     }
     let pattern = tii_pattern(main);
     let own: f32 = (0..8).filter(|b| pattern & (0x80 >> b) != 0).map(|b| carriers[sub as usize + 24 * b]).sum::<f32>() / 4.0;
     let mut sorted = carriers.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let carrier = own - sorted[PAIRS / 2];
-    if carrier <= 0.0 {
+    let noise = sorted[PAIRS / 2];
+    let carrier = own - noise;
+    if carrier <= 0.0 || noise <= 0.0 {
         return None;
     }
-    let snr = 10.0 * (carrier / null_mean).log10() - TII_CARRIER_DB;
+    let snr = 10.0 * (carrier / noise).log10() - TII_CARRIER_DB;
     Some(snr.clamp(-20.0, 60.0))
 }
 
@@ -865,7 +857,8 @@ mod tests {
         assert_eq!(found(&with(&[b3, b3, b3, b3])), vec![(1, 15)]);
     }
 
-    /// A code at a known carrier power over noise comes out with its own SNR.
+    /// A code at a known carrier power over noise comes out with its own SNR,
+    /// a strong one too (30 dB: no ceiling from its own carriers).
     #[test]
     fn own_snr_of_a_code() {
         let mut seed = 0x1234_5678u64;
@@ -873,32 +866,33 @@ mod tests {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((seed >> 11) as f64 / (1u64 << 53) as f64).max(1e-12)
         };
-        let (main, sub, tii_power) = (5u8, 3usize, 10.0f32);
-        let mut dec = TiiDecoder::new();
-        let mut codes = None;
-        for f in 0..SETTLE_FRAMES + 2 * dec.integration {
-            let mut fft = vec![Complex32::new(0.0, 0.0); T_U];
-            for k in [T_U - 768, T_U - 384, 1, 385] {
-                for bin in k..k + 384 {
-                    // unit noise power per carrier
-                    let (r, ph) = ((-uniform().ln()).sqrt() as f32, (2.0 * std::f64::consts::PI * uniform()) as f32);
-                    fft[bin] = Complex32::from_polar(r, ph);
+        for tii_power in [10.0f32, 1000.0] {
+            let (main, sub) = (5u8, 3usize);
+            let mut dec = TiiDecoder::new();
+            let mut codes = None;
+            for f in 0..SETTLE_FRAMES + 2 * dec.integration {
+                let mut fft = vec![Complex32::new(0.0, 0.0); T_U];
+                for k in [T_U - 768, T_U - 384, 1, 385] {
+                    for bin in k..k + 384 {
+                        // unit noise power per carrier
+                        let (r, ph) = ((-uniform().ln()).sqrt() as f32, (2.0 * std::f64::consts::PI * uniform()) as f32);
+                        fft[bin] = Complex32::from_polar(r, ph);
+                    }
+                    for b in (0..8).filter(|b| f % 2 == 0 && tii_pattern(main) & (0x80 >> b) != 0) {
+                        let i = sub + 24 * b;
+                        let c = Complex32::from_polar(tii_power.sqrt(), (2.0 * std::f64::consts::PI * uniform()) as f32);
+                        fft[k + 2 * i] += c;
+                        fft[k + 2 * i + 1] += c;
+                    }
                 }
-                for b in (0..8).filter(|b| f % 2 == 0 && tii_pattern(main) & (0x80 >> b) != 0) {
-                    let i = sub + 24 * b;
-                    let c = Complex32::from_polar(tii_power.sqrt(), (2.0 * std::f64::consts::PI * uniform()) as f32);
-                    fft[k + 2 * i] += c;
-                    fft[k + 2 * i + 1] += c;
-                }
+                codes = dec.push(&fft).or(codes);
             }
-            codes = dec.push(&fft).or(codes);
+            let codes = codes.expect("a result after the integration");
+            let c = codes.iter().find(|c| c.main == main && c.sub as usize == sub).expect("the code found");
+            // its carriers over the noise, on the data carrier scale
+            let want = 10.0 * tii_power.log10() - TII_CARRIER_DB;
+            let got = c.snr_db.expect("own SNR");
+            assert!((got - want).abs() < 0.7, "own SNR {got:.2} dB, want {want:.2} dB");
         }
-        let codes = codes.expect("a result after the integration");
-        let c = codes.iter().find(|c| c.main == main && c.sub as usize == sub).expect("the code found");
-        // its carriers over the null symbol (noise plus the 32 TII carriers), on the data carrier scale
-        let null_mean = 1.0 + 32.0 * tii_power / 1536.0;
-        let want = 10.0 * (tii_power / null_mean).log10() - TII_CARRIER_DB;
-        let got = c.snr_db.expect("own SNR");
-        assert!((got - want).abs() < 0.7, "own SNR {got:.2} dB, want {want:.2} dB");
     }
 }
