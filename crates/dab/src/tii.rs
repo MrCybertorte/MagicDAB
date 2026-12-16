@@ -15,6 +15,10 @@
 //! then, on the other combs, the patterns already found at lower ones (the
 //! transmitters of one network mostly share a pattern).
 //!
+//! Each null symbol is weighed by its noise (one noisier than usual counts
+//! less), one with a burst of power is left out, and a code's groups must
+//! agree in phase, as a transmitter's do.
+//!
 //! Some transmitters give the second carrier of a pair the phase of the phase
 //! reference symbol on that carrier instead of the first one's: their products
 //! turn by 0, 90 or 180 degrees from block to block and cancel in the sum
@@ -119,9 +123,15 @@ impl Half {
         self.frames += o.frames;
     }
 
-    /// Mean power of all the pair carriers per frame (the TII parity has more).
-    fn power(&self) -> f64 {
-        (self.first.iter().sum::<f64>() + self.second.iter().sum::<f64>()) / self.frames.max(1) as f64
+    /// The power of the block-summed pair products per frame, the stronger
+    /// way: the parity with the codes has theirs on top of the noise. Not the
+    /// carriers' power: that followed the noise (a noisier stretch with one
+    /// frame more of one parity took the one without codes), and a weak code
+    /// adds to it next to nothing (with the noise weighing, the parities came
+    /// out alike at a multiplex SNR of 1 dB).
+    fn coherent(&self) -> f64 {
+        let e = |acc: &[Complex32]| block_sums(acc).iter().map(|c| c.norm_sqr() as f64).sum::<f64>();
+        e(&self.acc).max(e(&self.acc_own)) / self.frames.max(1) as f64
     }
 }
 
@@ -130,6 +140,93 @@ struct Stretch {
     halves: [Half; 2],
 }
 
+/// What the codes are found in, from the sums of a window by parity.
+struct Window {
+    frames: usize,
+    /// Block-summed pair magnitudes, both ways, what the frames without codes
+    /// hold well over their noise taken off.
+    mags: Vec<f32>,
+    mags_own: Vec<f32>,
+    /// The block-summed pair products (`coherence`).
+    pc: Vec<Complex32>,
+    pc_own: Vec<Complex32>,
+    /// The magnitude of each block (block * PAIRS + pair).
+    blocks: Vec<f32>,
+    blocks_own: Vec<f32>,
+    /// Median pair magnitude of the frames without codes.
+    noise: f32,
+    noise_own: f32,
+    /// Carrier powers of the code frames less those of the others, per frame,
+    /// and the noise of that (`occupancy_fits`).
+    sym: Vec<(f32, f32)>,
+    spread: f32,
+    /// Power per carrier of each pair, averaged over the blocks and frames.
+    carriers: Vec<f32>,
+}
+
+impl Window {
+    fn of(on: &Half, off: &Half) -> Self {
+        let frames = on.frames;
+        // magnitude rather than the real part: the absolute phase of a pair depends
+        // on the FFT window position inside the null symbol
+        let summed = |acc: &[Complex32]| -> Vec<f32> { block_sums(acc).iter().map(|c| c.norm()).collect() };
+        let median = |v: &[f32]| -> f32 {
+            let mut s = v.to_vec();
+            s.sort_by(|a, b| a.total_cmp(b));
+            s[PAIRS / 2].max(1e-12)
+        };
+        let (mut mags, mut mags_own) = (summed(&on.acc), summed(&on.acc_own));
+        // noise from the frames without codes (no code lifts their median), and
+        // what those frames hold well over it (spurs, a carrier of analogue TV)
+        // taken off: only the excess, the noise of a pair stays as it is
+        let (m, mo) = (summed(&off.acc), summed(&off.acc_own));
+        let (noise, noise_own) = (median(&m), median(&mo));
+        let take = |v: &mut [f32], off: &[f32], noise: f32| {
+            v.iter_mut().zip(off).for_each(|(a, b)| *a = (*a - (b - EXCESS * noise).max(0.0)).max(0.0))
+        };
+        take(&mut mags, &m, noise);
+        take(&mut mags_own, &mo, noise_own);
+        let per = |v: f64, h: &Half| v / h.frames.max(1) as f64;
+        let sym: Vec<(f32, f32)> = (0..PAIRS)
+            .map(|i| ((per(on.first[i], on) - per(off.first[i], off)) as f32, (per(on.second[i], on) - per(off.second[i], off)) as f32))
+            .collect();
+        // (the noise of a pair's power excess: most pairs carry none, the median
+        // deviation of all of them)
+        let spread = {
+            let mut e: Vec<f32> = sym.iter().map(|(a, b)| a + b).collect();
+            e.sort_by(|a, b| a.total_cmp(b));
+            let mid = e[PAIRS / 2];
+            let mut dev: Vec<f32> = e.iter().map(|v| (v - mid).abs()).collect();
+            dev.sort_by(|a, b| a.total_cmp(b));
+            1.4826 * dev[PAIRS / 2]
+        };
+        let n = (8 * frames.max(1)) as f64;
+        Window {
+            frames,
+            mags,
+            mags_own,
+            pc: block_sums(&on.acc),
+            pc_own: block_sums(&on.acc_own),
+            blocks: on.acc.iter().map(|c| c.norm()).collect(),
+            blocks_own: on.acc_own.iter().map(|c| c.norm()).collect(),
+            noise,
+            noise_own,
+            sym,
+            spread,
+            carriers: on.first.iter().zip(&on.second).map(|(a, b)| ((a + b) / n) as f32).collect(),
+        }
+    }
+}
+
+/// The long window is this many windows (about 100 s): a code 24 dB under the
+/// local one has its groups 1.4 to 2.8 times the noise in one window, 3 to 5.6
+/// in four. Only on the combs still free, after the window's own codes; a
+/// scan never stays that long.
+const LONG: usize = 4;
+/// Stretches kept at most (about 30 kB each): with fewer frames between
+/// results than 16 the long window is shorter, or none.
+const LONG_STRETCHES: usize = 64;
+
 /// A gain change of the receiver (a gain search after tuning, its AGC moving
 /// far): a step inside a null symbol smears its carriers into others, and the
 /// long window kept the codes of no transmitter so made for many results (on
@@ -137,6 +234,60 @@ struct Stretch {
 /// tells (RxCommand::TiiGainChanged, steps of 3 dB or more): the window starts
 /// again. Frames left out after a gain change.
 const GAIN_SETTLE: usize = 4;
+
+/// A null symbol with over this many times the usual power of its parity on
+/// the pair carriers stays out of the sums: a burst of interference, or a
+/// moment of the receiver, on part of the band (the weighing by the noise does
+/// not see one under half of the carriers). On air (2026-12-16) one moment
+/// gave seven codes of no transmitter 16 to 19 dB under the local one for
+/// exactly a window (24.6 s), five of them confirmed. Recordings (18, two of
+/// them in a car) have frames up to 3 times their parity's usual power in
+/// passing (fading, interference coming and going): a threshold of 2 lost
+/// real codes there. A power that stays up becomes the usual one after half
+/// of `RECENT` frames.
+const BURST: f64 = 4.0;
+/// Frames of each parity whose medians are the usual power and noise.
+const RECENT: usize = 32;
+/// Fewer frames of a parity than this since a restart: no usual power yet.
+const RECENT_MIN: usize = 8;
+
+/// The median of the last frames, once there are `RECENT_MIN` of them.
+fn usual(v: &VecDeque<f64>) -> Option<f64> {
+    (v.len() >= RECENT_MIN).then(|| {
+        let mut s: Vec<f64> = v.iter().copied().collect();
+        s.sort_by(|a, b| a.total_cmp(b));
+        s[s.len() / 2]
+    })
+}
+
+fn remember(v: &mut VecDeque<f64>, x: f64) {
+    v.push_back(x);
+    if v.len() > RECENT {
+        v.pop_front();
+    }
+}
+
+/// The pair products of one transmitter have one phase in all its groups
+/// (that of the delay between neighbouring carriers, 1 kHz apart), those of
+/// noise have any: a code's groups summed come within this of their
+/// magnitudes summed. Measured (2026-12-16, 18 recordings and the polygon):
+/// codes of the transmitter list 1.00 in the median, 0.93 at the first
+/// percentile of the weak ones (under -20 dB); patterns of noise over 0.8 in
+/// 19 %.
+const COHERENCE: f32 = 0.8;
+
+/// Pair products summed over the four blocks (block * PAIRS + pair -> pair).
+fn block_sums(acc: &[Complex32]) -> Vec<Complex32> {
+    (0..PAIRS).map(|i| (0..4).map(|j| acc[j * PAIRS + i]).sum()).collect()
+}
+
+/// How alike the phases of a code's groups are: the block-summed pair
+/// products of the groups summed, over the sum of their magnitudes.
+fn coherence(pairs: &[Complex32], comb: usize, groups: &[usize]) -> f32 {
+    let sum: Complex32 = groups.iter().map(|&b| pairs[comb + 24 * b]).sum();
+    let den: f32 = groups.iter().map(|&b| pairs[comb + 24 * b].norm()).sum();
+    sum.norm() / den.max(1e-30)
+}
 
 /// What the frames without codes hold well over their noise (spurs, a
 /// carrier of analogue TV) is taken off the code frames' pair: only the
@@ -169,6 +320,13 @@ pub struct TiiDecoder {
     past: VecDeque<Stretch>,
     /// Frames still to leave out (`SETTLE_FRAMES` after a restart).
     settle: usize,
+    /// The pair carrier power and the noise of the last frames of each parity.
+    recent_power: [VecDeque<f64>; 2],
+    recent_noise: [VecDeque<f64>; 2],
+    /// A null symbol over this many times its parity's usual power is left out.
+    burst: f64,
+    /// Null symbols left out so far as bursts.
+    bursts: u64,
     /// Frames between results.
     pub integration: usize,
     /// Frames a result is summed over (a multiple of `integration`, rounded up).
@@ -205,6 +363,10 @@ impl TiiDecoder {
             frames: 0,
             past: VecDeque::new(),
             settle: SETTLE_FRAMES,
+            recent_power: [VecDeque::new(), VecDeque::new()],
+            recent_noise: [VecDeque::new(), VecDeque::new()],
+            burst: BURST,
+            bursts: 0,
             integration: 16,
             window: WINDOW,
             mode: TiiMode::Sensitive,
@@ -216,6 +378,7 @@ impl TiiDecoder {
         self.past.clear();
         self.clear_stretch();
         self.prev.clear();
+        self.recent_power.iter_mut().chain(self.recent_noise.iter_mut()).for_each(VecDeque::clear);
     }
 
     fn clear_stretch(&mut self) {
@@ -230,6 +393,7 @@ impl TiiDecoder {
     pub fn gain_changed(&mut self) {
         self.past.clear();
         self.clear_stretch();
+        self.recent_power.iter_mut().chain(self.recent_noise.iter_mut()).for_each(VecDeque::clear);
         self.settle = self.settle.max(GAIN_SETTLE);
     }
 
@@ -248,18 +412,40 @@ impl TiiDecoder {
             return None;
         }
         const STARTS: [usize; 4] = [T_U - 768, T_U - 384, 1, 385];
-        let h = &mut self.cur[self.parity];
-        for (j, &k) in STARTS.iter().enumerate() {
-            for i in 0..PAIRS {
-                let (a, b) = (null_fft[k + 2 * i], null_fft[k + 2 * i + 1]);
-                let p = a * b.conj();
-                h.acc[j * PAIRS + i] += p;
-                h.acc_own[j * PAIRS + i] += p * self.turn[j * PAIRS + i];
-                h.first[i] += a.norm_sqr() as f64;
-                h.second[i] += b.norm_sqr() as f64;
+        // the frame's power on the pair carriers and its noise (the median
+        // carrier: most carry no code), against the usual ones of its parity;
+        // both go into the history, so a level that stays is let in again
+        let mut carriers: Vec<f32> = STARTS.iter().flat_map(|&k| &null_fft[k..k + 2 * PAIRS]).map(|c| c.norm_sqr()).collect();
+        let power: f64 = carriers.iter().map(|&p| p as f64).sum();
+        let mid = carriers.len() / 2;
+        let noise = *carriers.select_nth_unstable_by(mid, |a, b| a.total_cmp(b)).1 as f64;
+        let (usual_power, usual_noise) = (usual(&self.recent_power[self.parity]), usual(&self.recent_noise[self.parity]));
+        remember(&mut self.recent_power[self.parity], power);
+        remember(&mut self.recent_noise[self.parity], noise);
+        if usual_power.is_some_and(|u| power > self.burst * u) {
+            self.bursts += 1;
+        } else {
+            // a frame noisier than usual counts less, by its noise (the sum of
+            // the frames weighed by their signal to noise, as a receiver
+            // combining branches does): a burst over the band, interference
+            // coming and going in a car, a gain step; a quieter one no more
+            // than usual (its own noise is a sample of 1536 carriers, a few
+            // percent off). On 18 recordings: codes of the transmitter list per
+            // result 3.08 -> 3.12, in a car 4.38 -> 4.75.
+            let w = (1.0 / noise.max(usual_noise.unwrap_or(0.0)).max(1e-30)) as f32;
+            let h = &mut self.cur[self.parity];
+            for (j, &k) in STARTS.iter().enumerate() {
+                for i in 0..PAIRS {
+                    let (a, b) = (null_fft[k + 2 * i], null_fft[k + 2 * i + 1]);
+                    let p = a * b.conj() * w;
+                    h.acc[j * PAIRS + i] += p;
+                    h.acc_own[j * PAIRS + i] += p * self.turn[j * PAIRS + i];
+                    h.first[i] += (a.norm_sqr() * w) as f64;
+                    h.second[i] += (b.norm_sqr() * w) as f64;
+                }
             }
+            h.frames += 1;
         }
-        h.frames += 1;
         self.parity ^= 1;
         self.frames += 1;
         if self.frames < self.integration {
@@ -271,82 +457,38 @@ impl TiiDecoder {
         self.past.push_back(Stretch { halves });
         self.clear_stretch();
         let keep = self.window.div_ceil(self.integration.max(1)).max(1);
-        while self.past.len() > keep {
+        while self.past.len() > (keep * LONG).min(LONG_STRETCHES).max(keep) {
             self.past.pop_front();
         }
-        let mut tot = [Half::new(), Half::new()];
-        for st in &self.past {
-            tot[0].add(&st.halves[0]);
-            tot[1].add(&st.halves[1]);
-        }
-        // the parity with the codes: more power on the pair carriers
-        let [a, b] = tot;
-        let (on, off) = if a.power() >= b.power() { (a, b) } else { (b, a) };
-        let frames = on.frames;
-        // magnitude rather than the real part: the absolute phase of a pair depends
-        // on the FFT window position inside the null symbol
-        let summed =
-            |acc: &[Complex32]| -> Vec<f32> { (0..PAIRS).map(|i| (0..4).map(|j| acc[j * PAIRS + i]).sum::<Complex32>().norm()).collect() };
-        let median = |v: &[f32]| -> f32 {
-            let mut s = v.to_vec();
-            s.sort_by(|a, b| a.total_cmp(b));
-            s[PAIRS / 2].max(1e-12)
-        };
-        let (mut mags, mut mags_own) = (summed(&on.acc), summed(&on.acc_own));
-        // noise from the frames without codes (no code lifts their median), and
-        // what those frames hold well over it (spurs, a carrier of analogue TV)
-        // taken off: only the excess, the noise of a pair stays as it is
-        let (m, mo) = (summed(&off.acc), summed(&off.acc_own));
-        let (noise, noise_own) = (median(&m), median(&mo));
-        let take = |v: &mut [f32], off: &[f32], noise: f32| {
-            v.iter_mut().zip(off).for_each(|(a, b)| *a = (*a - (b - EXCESS * noise).max(0.0)).max(0.0))
-        };
-        take(&mut mags, &m, noise);
-        take(&mut mags_own, &mo, noise_own);
-        // the carrier powers of the code frames less those of the others, per frame
-        let per = |v: f64, h: &Half| v / h.frames.max(1) as f64;
-        let sym: Vec<(f32, f32)> = (0..PAIRS)
-            .map(|i| ((per(on.first[i], &on) - per(off.first[i], &off)) as f32, (per(on.second[i], &on) - per(off.second[i], &off)) as f32))
-            .collect();
-        // (the noise of a pair's power excess: most pairs carry none, the median
-        // deviation of all of them)
-        let spread = {
-            let mut e: Vec<f32> = sym.iter().map(|(a, b)| a + b).collect();
-            e.sort_by(|a, b| a.total_cmp(b));
-            let mid = e[PAIRS / 2];
-            let mut dev: Vec<f32> = e.iter().map(|v| (v - mid).abs()).collect();
-            dev.sort_by(|a, b| a.total_cmp(b));
-            1.4826 * dev[PAIRS / 2]
-        };
-        let blocks: Vec<f32> = on.acc.iter().map(|c| c.norm()).collect();
-        let blocks_own: Vec<f32> = on.acc_own.iter().map(|c| c.norm()).collect();
-        self.last_pairs = mags.iter().zip(&mags_own).map(|(a, b)| a.max(*b) / frames.max(1) as f32).collect();
-        // (per carrier, averaged over the blocks and frames)
-        let n = (8 * frames.max(1)) as f64;
-        let carriers: Vec<f32> = on.first.iter().zip(&on.second).map(|(a, b)| ((a + b) / n) as f32).collect();
-        // (a comb gives one code: the stronger of the two ways)
-        let mut codes = Vec::new();
-        let merge = |codes: &mut Vec<TiiCode>, found: Vec<TiiCode>| {
-            for c in found {
-                match codes.iter_mut().find(|x| x.sub == c.sub) {
-                    Some(x) if x.strength >= c.strength => {}
-                    Some(x) => *x = c,
-                    None => codes.push(c),
-                }
+        let total = |stretches: &[&Stretch]| -> (Half, Half) {
+            let mut tot = [Half::new(), Half::new()];
+            for st in stretches {
+                tot[0].add(&st.halves[0]);
+                tot[1].add(&st.halves[1]);
+            }
+            // the parity with the codes: their pair products on top of the noise
+            let [a, b] = tot;
+            if a.coherent() >= b.coherent() {
+                (a, b)
+            } else {
+                (b, a)
             }
         };
-        merge(&mut codes, self.detect(&mags, &blocks, noise, &sym, spread));
-        merge(&mut codes, self.detect(&mags_own, &blocks_own, noise_own, &sym, spread));
-        // the patterns found, on the combs still free, at the lower thresholds
-        let mut mains: Vec<u8> = codes.iter().map(|c| c.main).collect();
-        mains.sort_unstable();
-        mains.dedup();
-        if !mains.is_empty() {
-            let mut known = Vec::new();
-            merge(&mut known, self.detect_known(&mags, &blocks, &mains, noise, &sym, spread));
-            merge(&mut known, self.detect_known(&mags_own, &blocks_own, &mains, noise_own, &sym, spread));
-            for c in known {
+        let all: Vec<&Stretch> = self.past.iter().collect();
+        let (on, off) = total(&all[all.len().saturating_sub(keep)..]);
+        let w = Window::of(&on, &off);
+        self.last_pairs = w.mags.iter().zip(&w.mags_own).map(|(a, b)| a.max(*b) / w.frames.max(1) as f32).collect();
+        let mut codes = self.codes_of(&w, &[]);
+        // the long window (once there is more than the window), for weaker
+        // codes on the combs still free: strengths as if of the window
+        if all.len() > keep {
+            let (on, off) = total(&all);
+            let lw = Window::of(&on, &off);
+            let scale = w.frames as f32 / lw.frames.max(1) as f32;
+            for mut c in self.codes_of(&lw, &codes) {
                 if !codes.iter().any(|x| x.sub == c.sub) {
+                    c.strength *= scale;
+                    c.snr_db = own_snr(c.main, c.sub, &lw.carriers);
                     codes.push(c);
                 }
             }
@@ -362,10 +504,51 @@ impl TiiDecoder {
         let now: Vec<(u8, u8)> = codes.iter().map(|c| (c.main, c.sub)).collect();
         codes.retain(|c| self.prev.contains(&(c.main, c.sub)));
         self.prev = now;
-        for c in codes.iter_mut() {
-            c.snr_db = own_snr(c.main, c.sub, &carriers);
+        for c in codes.iter_mut().filter(|c| c.snr_db.is_none()) {
+            c.snr_db = own_snr(c.main, c.sub, &w.carriers);
         }
         Some(codes)
+    }
+
+    /// The codes of a window: any pattern at the full thresholds, then the
+    /// patterns found (here or in `known`) on the combs still free at the
+    /// lower ones, then two codes on one comb.
+    fn codes_of(&self, w: &Window, known: &[TiiCode]) -> Vec<TiiCode> {
+        // (a comb gives one code: the stronger of the two ways)
+        let mut codes = Vec::new();
+        let merge = |codes: &mut Vec<TiiCode>, found: Vec<TiiCode>| {
+            for c in found {
+                match codes.iter_mut().find(|x| x.sub == c.sub) {
+                    Some(x) if x.strength >= c.strength => {}
+                    Some(x) => *x = c,
+                    None => codes.push(c),
+                }
+            }
+        };
+        merge(&mut codes, self.detect(&w.mags, &w.blocks, &w.pc, w.noise, &w.sym, w.spread));
+        merge(&mut codes, self.detect(&w.mags_own, &w.blocks_own, &w.pc_own, w.noise_own, &w.sym, w.spread));
+        let mut mains: Vec<u8> = codes.iter().chain(known).map(|c| c.main).collect();
+        mains.sort_unstable();
+        mains.dedup();
+        if !mains.is_empty() {
+            let mut second = Vec::new();
+            merge(&mut second, self.detect_known(&w.mags, &w.blocks, &w.pc, &mains, w.noise, &w.sym, w.spread));
+            merge(&mut second, self.detect_known(&w.mags_own, &w.blocks_own, &w.pc_own, &mains, w.noise_own, &w.sym, w.spread));
+            for c in second {
+                if !codes.iter().any(|x| x.sub == c.sub) {
+                    codes.push(c);
+                }
+            }
+        }
+        // two transmitters on one of the combs still free
+        let pairs =
+            [self.detect_pair(&w.mags, &w.blocks, &w.pc, w.noise), self.detect_pair(&w.mags_own, &w.blocks_own, &w.pc_own, w.noise_own)];
+        for [a, b] in pairs.into_iter().flatten() {
+            if !codes.iter().any(|x| x.sub == a.sub) {
+                codes.extend([a, b]);
+            }
+        }
+        codes
     }
 
     /// No other group of the comb carries power like the code's: the power of
@@ -410,7 +593,17 @@ impl TiiDecoder {
     /// often makes some pattern of the 70 (measured: lower thresholds for every
     /// pattern gave codes of no transmitter in 8 % of results, mostly a wrong
     /// pattern on the comb of a weak real code).
-    fn detect_known(&self, mags: &[f32], blocks: &[f32], mains: &[u8], noise: f32, sym: &[(f32, f32)], spread: f32) -> Vec<TiiCode> {
+    #[allow(clippy::too_many_arguments)]
+    fn detect_known(
+        &self,
+        mags: &[f32],
+        blocks: &[f32],
+        pc: &[Complex32],
+        mains: &[u8],
+        noise: f32,
+        sym: &[(f32, f32)],
+        spread: f32,
+    ) -> Vec<TiiCode> {
         let (min_ratio, min_gap) = match self.mode {
             TiiMode::Sensitive => (2.0, 1.3),
             TiiMode::Reliable => (4.0, 1.8),
@@ -428,6 +621,9 @@ impl TiiDecoder {
                     continue;
                 }
                 if !Self::blocks_alike(blocks, comb, &ins) || !Self::occupancy_fits(sym, spread, comb, &ins) {
+                    continue;
+                }
+                if coherence(pc, comb, &ins) < COHERENCE {
                     continue;
                 }
                 let strength = ins.iter().map(|&b| v[b]).sum::<f32>() / 4.0;
@@ -448,8 +644,83 @@ impl TiiDecoder {
         found
     }
 
+    /// Two transmitters on one comb (codes of two networks, or two of one far
+    /// apart): neither passes as a code, the groups of the other being lit.
+    /// Each has its own phase in the pair products (the delay between
+    /// neighbouring carriers: 2 pi x 1 kHz x the difference of their delays,
+    /// 0.6 rad for 30 km) and its own level: the lit groups are split into two
+    /// patterns, each of one phase and level, the groups they share holding
+    /// the sum of both. Only a split clearly better than any other counts; two
+    /// of one level and one phase cannot be told apart.
+    fn detect_pair(&self, mags: &[f32], blocks: &[f32], pc: &[Complex32], noise: f32) -> Vec<[TiiCode; 2]> {
+        // (the groups of the stronger code at the full thresholds, those of the
+        // weaker one at the lower ones of a known pattern)
+        let (min_ratio, low, gap): (f32, f32, f32) = match self.mode {
+            TiiMode::Sensitive => (3.0, 2.0, 1.3),
+            TiiMode::Reliable => (8.0, 4.0, 1.8),
+        };
+        let groups = |p: u8| -> Vec<usize> { (0..8).filter(|b| p & (0x80 >> b) != 0).collect() };
+        let mut found = Vec::new();
+        for comb in 0..24usize {
+            let v: Vec<f32> = (0..8).map(|b| mags[comb + 24 * b]).collect();
+            let strong = (0..8).filter(|&b| v[b] >= min_ratio * noise).fold(0u8, |m, b| m | (0x80 >> b));
+            let weak = (0..8).filter(|&b| v[b] >= low * noise).fold(0u8, |m, b| m | (0x80 >> b));
+            if strong.count_ones() < 3 || weak.count_ones() < 5 {
+                continue;
+            }
+            let total_of = |mask: u8| groups(mask).iter().map(|&b| pc[comb + 24 * b].norm_sqr()).sum::<f32>();
+            // (misfit of a split: each group against its pattern's mean, the
+            // shared ones against the sum of both; over the power of the groups)
+            let mut fits: Vec<(f32, u8, u8, Complex32, Complex32)> = Vec::new();
+            for m1 in 0..70u8 {
+                for m2 in m1 + 1..70u8 {
+                    let (p1, p2) = (tii_pattern(m1), tii_pattern(m2));
+                    let mask = p1 | p2;
+                    if mask & strong != strong || mask & !weak != 0 || mask.count_ones() < 5 {
+                        continue;
+                    }
+                    let lit = groups(mask);
+                    let weakest = lit.iter().map(|&b| v[b]).fold(f32::MAX, f32::min);
+                    let other = (0..8).filter(|b| !lit.contains(b)).map(|b| v[b]).fold(0.0, f32::max);
+                    if weakest < gap * other.max(noise) || !Self::blocks_alike(blocks, comb, &lit) {
+                        continue;
+                    }
+                    let (a, b, shared) = (groups(p1 & !p2), groups(p2 & !p1), groups(p1 & p2));
+                    if a.len() < 2 || b.len() < 2 || coherence(pc, comb, &a) < COHERENCE || coherence(pc, comb, &b) < COHERENCE {
+                        continue;
+                    }
+                    let mean = |g: &[usize]| g.iter().map(|&x| pc[comb + 24 * x]).sum::<Complex32>() / g.len() as f32;
+                    let (ca, cb) = (mean(&a), mean(&b));
+                    let miss = |g: &[usize], c: Complex32| g.iter().map(|&x| (pc[comb + 24 * x] - c).norm_sqr()).sum::<f32>();
+                    let misfit = (miss(&a, ca) + miss(&b, cb) + miss(&shared, ca + cb)) / total_of(mask).max(1e-30);
+                    fits.push((misfit, m1, m2, ca, cb));
+                }
+            }
+            fits.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let Some(&(misfit, m1, m2, ca, cb)) = fits.first() else { continue };
+            let next = fits.get(1).map_or(f32::INFINITY, |f| f.0);
+            if misfit > PAIR_MISFIT
+                || next < PAIR_APART * misfit
+                || ca.norm().max(cb.norm()) < min_ratio * noise
+                || ca.norm().min(cb.norm()) < low * noise
+            {
+                continue;
+            }
+            let code = |main: u8, c: Complex32| TiiCode {
+                main,
+                sub: comb as u8,
+                level_db: 0.0,
+                strength: c.norm(),
+                margin_db: 10.0 * (c.norm() / noise).log10(),
+                snr_db: None,
+            };
+            found.push([code(m1, ca), code(m2, cb)]);
+        }
+        found
+    }
+
     /// `blocks`: the magnitudes of each block (block * PAIRS + pair) that `mags` sums.
-    fn detect(&self, mags: &[f32], blocks: &[f32], noise: f32, sym: &[(f32, f32)], spread: f32) -> Vec<TiiCode> {
+    fn detect(&self, mags: &[f32], blocks: &[f32], pc: &[Complex32], noise: f32, sym: &[(f32, f32)], spread: f32) -> Vec<TiiCode> {
         let (min_ratio, min_gap) = match self.mode {
             // (measured 2026-12-15: by parity, 3.0/1.5 found a code 20 dB under
             // the local one in every result, 4.0/1.8 in 70 %, neither a false code)
@@ -467,6 +738,9 @@ impl TiiDecoder {
                 continue;
             }
             if !Self::blocks_alike(blocks, comb, &idx[..4]) || !Self::occupancy_fits(sym, spread, comb, &idx[..4]) {
+                continue;
+            }
+            if coherence(pc, comb, &idx[..4]) < COHERENCE {
                 continue;
             }
             let mut pattern = 0u8;
@@ -514,6 +788,14 @@ const SPREAD: f32 = 4.0;
 /// over `SPUR`.
 const ONE_BLOCK: f32 = 0.6;
 const SPUR: f32 = 0.95;
+
+/// Two codes on one comb (`detect_pair`): the best split explains the lit
+/// groups but for this share of their power, and the next best leaves at least
+/// `PAIR_APART` times as much. Measured on the polygon (two codes 12 to 16 dB
+/// under the local one, 1 rad apart, or 3 dB): right splits 0.003 to 0.031;
+/// a wrong one of two codes 0.1 rad apart, from a window not yet full, 0.094.
+const PAIR_MISFIT: f32 = 0.06;
+const PAIR_APART: f32 = 2.0;
 
 /// A code at least `LEAK_DB` weaker than another within `LEAK_COMBS` combs of
 /// it is made of that one's carriers: leakage of a strong local into the combs
@@ -645,6 +927,20 @@ mod tests {
 
     /// The same, with gain changes before the given frames.
     fn codes_results_with(codes: &[(u8, usize, f32)], frames: usize, gain_changes: &[usize]) -> Vec<Vec<TiiCode>> {
+        codes_results_bursts(codes, frames, gain_changes, &[], BURST)
+    }
+
+    /// The same, with noise added to the given frames (bursts: frame, power
+    /// over the unit noise, share of each block's carriers from its start),
+    /// and the decoder leaving out null symbols over `ratio` times the usual
+    /// power.
+    fn codes_results_bursts(
+        codes: &[(u8, usize, f32)],
+        frames: usize,
+        gain_changes: &[usize],
+        bursts: &[(usize, f32, f32)],
+        ratio: f64,
+    ) -> Vec<Vec<TiiCode>> {
         let mut seed = 0x51ed_270bu64;
         let mut uniform = move || {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -652,16 +948,19 @@ mod tests {
         };
         let tau = std::f32::consts::TAU;
         let mut dec = TiiDecoder::new();
+        dec.burst = ratio;
         let mut out = Vec::new();
         for f in 0..SETTLE_FRAMES + frames {
             if f >= SETTLE_FRAMES && gain_changes.contains(&(f - SETTLE_FRAMES)) {
                 dec.gain_changed();
             }
+            let (extra, share) = bursts.iter().find(|b| f >= SETTLE_FRAMES && b.0 == f - SETTLE_FRAMES).map_or((0.0, 0.0), |b| (b.1, b.2));
             let mut fft = vec![Complex32::new(0.0, 0.0); T_U];
             for (j, k0) in [-768i32, -384, 1, 385].into_iter().enumerate() {
                 let bin0 = [T_U - 768, T_U - 384, 1, 385][j];
                 for bin in bin0..bin0 + 384 {
-                    let (r, ph) = ((-uniform().ln()).sqrt() as f32, (tau as f64 * uniform()) as f32);
+                    let lift = if ((bin - bin0) as f32) < share * 384.0 { 1.0 + extra as f64 } else { 1.0 };
+                    let (r, ph) = ((-uniform().ln() * lift).sqrt() as f32, (tau as f64 * uniform()) as f32);
                     fft[bin] = Complex32::from_polar(r, ph);
                 }
                 for &(main, sub, power) in codes.iter().filter(|_| f % 2 == 0) {
@@ -699,6 +998,15 @@ mod tests {
         assert!(has(results.last().unwrap(), 37, 6), "full window: {:?}", results.last());
     }
 
+    /// A code too weak for the window comes out of the long one, staying on
+    /// the multiplex long enough.
+    #[test]
+    fn a_weaker_code_comes_out_of_the_long_window() {
+        let results = codes_results(&[(37, 6, 0.15)], WINDOW * LONG);
+        assert!(!has(&results[WINDOW / 16], 37, 6), "one window: {:?}", results[WINDOW / 16]);
+        assert!(has(results.last().unwrap(), 37, 6), "the long window: {:?}", results.last());
+    }
+
     /// A weak code of a pattern found already (another transmitter of the
     /// network) comes out at the lower thresholds of the second pass; one as
     /// weak of a pattern not found stays out.
@@ -712,8 +1020,9 @@ mod tests {
             }
         }
         let flat = [(1.0, 1.0); PAIRS];
-        assert!(dec.detect(&mags, &even(&mags), 1.0, &flat, 0.0).is_empty(), "under the first pass");
-        let found: Vec<(u8, u8)> = dec.detect_known(&mags, &even(&mags), &[6], 1.0, &flat, 0.0).iter().map(|c| (c.main, c.sub)).collect();
+        assert!(dec.detect(&mags, &even(&mags), &real(&mags), 1.0, &flat, 0.0).is_empty(), "under the first pass");
+        let found: Vec<(u8, u8)> =
+            dec.detect_known(&mags, &even(&mags), &real(&mags), &[6], 1.0, &flat, 0.0).iter().map(|c| (c.main, c.sub)).collect();
         assert_eq!(found, vec![(6, 2)]);
     }
 
@@ -743,6 +1052,101 @@ mod tests {
         for (i, r) in results.iter().enumerate().skip(1) {
             assert!(has(r, 4, 5), "result {i}: {r:?}");
         }
+    }
+
+    /// One null symbol of the code parity with a burst of noise over all the
+    /// carriers (on air: seven made-up codes for a whole window): no code of
+    /// no transmitter in any result, the real one in all of them.
+    #[test]
+    fn a_burst_in_one_null_symbol_makes_no_codes() {
+        let results = codes_results_bursts(&[(4, 5, 4.0)], WINDOW + 128, &[], &[(100, 40.0, 1.0)], BURST);
+        assert!(results.iter().flatten().all(|c| (c.main, c.sub) == (4, 5)), "{results:?}");
+        for (i, r) in results.iter().enumerate().skip(1) {
+            assert!(has(r, 4, 5), "result {i}: {r:?}");
+        }
+    }
+
+    /// A burst on part of the band (the median noise does not see it) is
+    /// left out by its power.
+    #[test]
+    fn a_burst_on_part_of_the_band_is_left_out() {
+        let frame = |burst: bool| -> Vec<Complex32> {
+            (0..T_U).map(|k| Complex32::new(if burst && (k % 384) < 150 { 30.0 } else { 1.0 }, 0.0)).collect()
+        };
+        let mut dec = TiiDecoder::new();
+        for f in 0..SETTLE_FRAMES + 80 {
+            dec.push(&frame(f == SETTLE_FRAMES + 50));
+        }
+        assert_eq!(dec.bursts, 1);
+    }
+
+    /// A stretch with ten times the noise (interference coming and going)
+    /// counts as little as it is worth: a weak code stays in the results.
+    #[test]
+    fn a_noisier_stretch_counts_less() {
+        let noisy: Vec<(usize, f32, f32)> = (40..140).map(|f| (f, 9.0, 1.0)).collect();
+        let results = codes_results_bursts(&[(37, 6, 0.5)], WINDOW + 64, &[], &noisy, BURST);
+        let later = &results[results.len() - 8..];
+        assert!(later.iter().all(|r| has(r, 37, 6)), "{later:?}");
+    }
+
+    /// A power that stays up (a stronger signal, a gain step under the ones
+    /// the server tells) is let in again after a few frames.
+    #[test]
+    fn a_power_that_stays_up_is_let_in_again() {
+        let frame = |p: f32| vec![Complex32::new(p.sqrt(), 0.0); T_U];
+        let mut dec = TiiDecoder::new();
+        for _ in 0..SETTLE_FRAMES + 40 {
+            dec.push(&frame(1.0));
+        }
+        assert_eq!(dec.bursts, 0);
+        for _ in 0..200 {
+            dec.push(&frame(9.0));
+        }
+        assert!(dec.bursts > 0 && dec.bursts <= RECENT as u64 + 2, "left out {}", dec.bursts);
+    }
+
+    /// Groups of a code's pattern strong enough, but each of another phase (as
+    /// noise has them): no code; the same groups of one phase: the code.
+    #[test]
+    fn groups_out_of_phase_make_no_code() {
+        let dec = TiiDecoder::new();
+        let mut mags = vec![1.0f32; PAIRS];
+        let groups: Vec<usize> = (0..8).filter(|b| tii_pattern(23) & (0x80 >> b) != 0).collect();
+        for &b in &groups {
+            mags[9 + 24 * b] = 6.0;
+        }
+        let flat = [(1.0, 1.0); PAIRS];
+        let found = |pc: &[Complex32]| -> Vec<(u8, u8)> {
+            dec.detect(&mags, &even(&mags), pc, 1.0, &flat, 0.0).iter().map(|c| (c.main, c.sub)).collect()
+        };
+        assert_eq!(found(&real(&mags)), vec![(23, 9)]);
+        let mut turned = real(&mags);
+        for (q, &b) in groups.iter().enumerate() {
+            turned[9 + 24 * b] *= Complex32::from_polar(1.0, q as f32 * std::f32::consts::FRAC_PI_2);
+        }
+        assert!(found(&turned).is_empty());
+    }
+
+    /// Two transmitters on one comb a radian apart in phase: both codes; the
+    /// same two of one phase and level: neither (any split fits as well).
+    #[test]
+    fn two_codes_on_one_comb_told_apart_by_phase() {
+        let dec = TiiDecoder::new();
+        let flat = [(1.0, 1.0); PAIRS];
+        let pair = |turn: f32| -> Vec<(u8, u8)> {
+            let mut pc = vec![Complex32::new(1.0, 0.0); PAIRS];
+            for (main, phase) in [(30u8, 0.0f32), (41, turn)] {
+                for b in (0..8).filter(|b| tii_pattern(main) & (0x80 >> b) != 0) {
+                    pc[9 + 24 * b] += Complex32::from_polar(8.0, phase);
+                }
+            }
+            let mags: Vec<f32> = pc.iter().map(|c| c.norm()).collect();
+            assert!(dec.detect(&mags, &even(&mags), &pc, 1.0, &flat, 0.0).is_empty(), "one code of the two passed alone");
+            dec.detect_pair(&mags, &even(&mags), &pc, 1.0).iter().flatten().map(|c| (c.main, c.sub)).collect()
+        };
+        assert_eq!(pair(1.0), vec![(30, 9), (41, 9)]);
+        assert!(pair(0.0).is_empty());
     }
 
     /// Two transmitters of one comb at the same level: no code of a third
@@ -800,13 +1204,18 @@ mod tests {
         // (code 9 is 0011_0011: its last carrier faded, the first of another)
         mags[1 + 24 * 7] = 1.0;
         mags[1] = 5.0;
-        assert!(dec.detect(&mags, &even(&mags), med(&mags), &[(1.0, 1.0); PAIRS], 0.0).is_empty());
+        assert!(dec.detect(&mags, &even(&mags), &real(&mags), med(&mags), &[(1.0, 1.0); PAIRS], 0.0).is_empty());
         for (n, b) in carriers(52).enumerate() {
             mags[2 + 24 * b] = [100.0, 290.0, 150.0, 200.0][n];
         }
         let codes: Vec<(u8, u8)> =
-            dec.detect(&mags, &even(&mags), med(&mags), &[(1.0, 1.0); PAIRS], 0.0).iter().map(|c| (c.main, c.sub)).collect();
+            dec.detect(&mags, &even(&mags), &real(&mags), med(&mags), &[(1.0, 1.0); PAIRS], 0.0).iter().map(|c| (c.main, c.sub)).collect();
         assert_eq!(codes, vec![(52, 2)]);
+    }
+
+    /// Block-summed pair products all of one phase (magnitudes as given).
+    fn real(mags: &[f32]) -> Vec<Complex32> {
+        mags.iter().map(|&m| Complex32::new(m, 0.0)).collect()
     }
 
     fn med(v: &[f32]) -> f32 {
@@ -832,7 +1241,7 @@ mod tests {
             mags[15 + 24 * b] = if n == 2 { 40.0 } else { 12.0 };
         }
         let found = |blocks: &[f32]| -> Vec<(u8, u8)> {
-            dec.detect(&mags, blocks, med(&mags), &[(1.0, 1.0); PAIRS], 0.0).iter().map(|c| (c.main, c.sub)).collect()
+            dec.detect(&mags, blocks, &real(&mags), med(&mags), &[(1.0, 1.0); PAIRS], 0.0).iter().map(|c| (c.main, c.sub)).collect()
         };
         let with = |weights: &[[f32; 4]]| -> Vec<f32> {
             let mut blocks = even(&mags);
