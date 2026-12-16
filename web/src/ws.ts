@@ -10,6 +10,13 @@ import { told } from './audio/shared'
 import { recordEncoded, recordingActive } from './audio/recorder'
 
 let socket: WebSocket | null = null
+/** A station named by the page's address (?sid=<SId in hex>[&channel=<CH>]): a program that shows
+ *  this page in a frame, a monitor for example, opens it on that station. Taken once, when connected. */
+let linked: { sid: number; channel?: string } | null = (() => {
+  const q = new URLSearchParams(location.search)
+  const sid = parseInt(q.get('sid') ?? '', 16)
+  return Number.isFinite(sid) && sid > 0 ? { sid, channel: q.get('channel')?.toUpperCase() || undefined } : null
+})()
 let retry = 0
 let retryTimer = 0
 const textDecoder = new TextDecoder()
@@ -663,7 +670,14 @@ export function connect() {
     // an admin has one too where there is no tuner to move, e.g. an EDI/ETI server)
     // (auto: restored, not an action of the listener)
     const own = s.state?.slot ? s.state.channel : null
-    if (s.selected) send({ type: 'select', sid: s.selected.sid, scids: s.selected.scids, auto: true, ...(own ? { channel: own, rejoin: true } : {}) })
+    if (linked) {
+      // (the station of the address, once: it wins over the own last one)
+      const l = linked
+      linked = null
+      s.set({ selected: { sid: l.sid, scids: 0 } })
+      save('selected', { sid: l.sid, scids: 0 })
+      send({ type: 'select', sid: l.sid, scids: 0, ...(l.channel ? { channel: l.channel } : {}) })
+    } else if (s.selected) send({ type: 'select', sid: s.selected.sid, scids: s.selected.scids, auto: true, ...(own ? { channel: own, rejoin: true } : {}) })
     else if (own) send({ type: 'tune', channel: own, rejoin: true, auto: true })
     if (s.audioEnabled) {
       if (audioCodec() === 'native') send(speakerSettings())

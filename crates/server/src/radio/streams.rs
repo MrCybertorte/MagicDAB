@@ -14,6 +14,11 @@ impl Radio {
     /// On every tick: the stations listened to (their decoding), and once a
     /// second what may be streamed.
     pub(super) fn streams_tick(&mut self) {
+        // the raw audio of the API (rawaudio.rs): its stations decoded and passed on
+        crate::rawaudio::RAW.set_main(self.channel.as_deref());
+        if crate::rawaudio::RAW.take_changed() {
+            self.update_decoding();
+        }
         if self.streams.take_changed() {
             let wanted = self.streams.wanted();
             if wanted != self.streams_wanted {

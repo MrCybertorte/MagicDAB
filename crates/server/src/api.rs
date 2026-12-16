@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,15 @@ static STORE: OnceLock<Store> = OnceLock::new();
 static STARTED: OnceLock<Instant> = OnceLock::new();
 /// Settings > API > Read without a token (config.rs `api_public_read`).
 static PUBLIC_READ: AtomicBool = AtomicBool::new(false);
+/// The last call of a token that may tune (unix s). A program that steers the
+/// tuner through the API (MagicDAB Monitor: a fixed multiplex or a rotation) polls
+/// all the time; while it does, the idle background scan keeps away from the tuner.
+static TUNER_CLIENT: AtomicI64 = AtomicI64::new(0);
+
+/// A token that may tune was used within the last `within` seconds.
+pub fn tuner_client_active(within: i64) -> bool {
+    chrono::Utc::now().timestamp() - TUNER_CLIENT.load(Ordering::Relaxed) <= within
+}
 
 /// The reading of the API open to anyone, or not (from the settings).
 pub fn set_public_read(on: bool) {
@@ -183,6 +192,9 @@ fn caller(headers: &HeaderMap, address: &str) -> Option<(Scope, String)> {
         let note = t.last_used.is_none_or(|u| now - u >= USE_NOTE) || t.last_address.as_deref() != Some(address);
         (t.scope, t.name.clone(), note)
     };
+    if scope >= Scope::Tune {
+        TUNER_CLIENT.store(now, Ordering::Relaxed);
+    }
     if note {
         let mut tokens = store.tokens.write();
         if let Some(t) = tokens.iter_mut().find(|t| t.id == id) {
@@ -446,7 +458,36 @@ read_endpoint!(status, ApiRequest::Status, "status");
 read_endpoint!(channels, ApiRequest::Channels, "channels");
 read_endpoint!(ensemble, ApiRequest::Ensemble, "ensemble");
 read_endpoint!(signal, ApiRequest::Signal, "signal");
-read_endpoint!(tii, ApiRequest::Tii, "tii");
+/// The transmitters heard: distances and bearings from the position others may
+/// see (the dead zone); from the receiver's own for admins only. (Each its own
+/// cache entry: an admin's answer never goes to another caller.)
+async fn tii(State(st): State<ApiState>, ci: Ci, headers: HeaderMap) -> Response {
+    let c = match admit(&headers, &ci, Scope::Read) {
+        Ok(c) => c,
+        Err(d) => return d.into_response(),
+    };
+    let admin = c.scope >= Scope::Admin;
+    finish(&st, ApiRequest::Tii { admin }, Some(if admin { "tii admin" } else { "tii" }.into())).await
+}
+
+/// The data services and their carousels, of the main multiplex or (`?channel=`) a side receiver's.
+async fn data(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, Query(q): Query<ChannelQuery>) -> Response {
+    let channel = q.channel.map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty());
+    // (a channel no receiver decodes never reaches the radio thread: each made-up
+    // one would be a call of its own past the cache)
+    if let Some(ch) = &channel {
+        if let Err(d) = admit(&headers, &ci, Scope::Read) {
+            return d.into_response();
+        }
+        match decoded_on(&st, ch, None).await {
+            Ok(true) => {}
+            Ok(false) => return json_error(StatusCode::NOT_FOUND, "no multiplex decoded now on this channel"),
+            Err(d) => return d.into_response(),
+        }
+    }
+    let key = format!("data {}", channel.as_deref().unwrap_or("-"));
+    call(&st, &headers, &ci, Scope::Read, move |_| ApiRequest::Data { channel: channel.clone() }, Some(key)).await
+}
 
 #[derive(Deserialize)]
 struct FlagQuery {
@@ -620,7 +661,112 @@ macro_rules! service_endpoint {
 }
 
 service_endpoint!(service, |sid| ApiRequest::Service { sid }, "service", false);
-service_endpoint!(slide, |sid| ApiRequest::Slide { sid }, "slide", false);
+
+/// A station's audio as broadcast, nothing decoded or encoded for it
+/// (rawaudio.rs): LOAS/LATM AAC of DAB+ (`audio/MP4A-LATM`, ffmpeg `-f loas`),
+/// MPEG Layer II of DAB (`audio/mpeg`). With `?channel=` one of a side receiver
+/// (Monitoring). Only a station a receiver decodes now; with a token only (not
+/// "Read without a token": it is every station's sound).
+async fn raw(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, Path(id): Path<String>, Query(q): Query<ChannelQuery>) -> Response {
+    use crate::rawaudio::{Refused, RAW};
+    if let Err(d) = admit(&headers, &ci, Scope::Read) {
+        return d.into_response();
+    }
+    let ip = address(&headers, ci.0);
+    if caller(&headers, &ip).is_none() {
+        return json_error(StatusCode::UNAUTHORIZED, "raw audio needs a token: Authorization: Bearer mdab_… (Settings > API)");
+    }
+    let Some(sid) = sid(&id) else { return json_error(StatusCode::BAD_REQUEST, "an SId in hex, e.g. 4C7E") };
+    let channel = q.channel.map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty());
+    // (only a channel and SId a receiver decodes now, as for slides)
+    let found = match &channel {
+        Some(ch) => decoded_on(&st, ch, Some(sid)).await,
+        None => known(&st, sid, false).await,
+    };
+    match found {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::NOT_FOUND, "no such service on a multiplex decoded now"),
+        Err(d) => return d.into_response(),
+    }
+    let Some(channel) = channel.or_else(|| RAW.main()) else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "no multiplex received now");
+    };
+    let (mut rx, slot) = match RAW.subscribe(&channel, sid, &ip) {
+        Ok(x) => x,
+        Err(Refused::Full) => return json_error(StatusCode::SERVICE_UNAVAILABLE, "too many raw listeners on this receiver"),
+        Err(Refused::Address) => return json_error(StatusCode::TOO_MANY_REQUESTS, "too many raw listeners from this address"),
+    };
+    // (the type is known with the first frame; none for a while: not decoded)
+    let first = match tokio::time::timeout(Duration::from_secs(15), rx.recv()).await {
+        Ok(Ok(f)) => f,
+        _ => return json_error(StatusCode::NOT_FOUND, "no audio of this station now (is it decoded?)"),
+    };
+    let kind = if first.aac { "audio/MP4A-LATM" } else { "audio/mpeg" };
+    // (the place goes with the stream: given back when the response ends; a
+    // listener behind the shared ring is cut off)
+    let body = futures_util::stream::unfold((Some(first), rx, slot), |(first, mut rx, slot)| async move {
+        let f = match first {
+            Some(f) => f,
+            None => rx.recv().await.ok()?,
+        };
+        Some((Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(&f.data)), (None, rx, slot)))
+    });
+    Response::builder()
+        .header(header::CONTENT_TYPE, kind)
+        .header(header::CACHE_CONTROL, "no-cache, no-store")
+        .header("x-magicdab-channel", channel)
+        .body(axum::body::Body::from_stream(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Whether /monitor shows the channel (and with `sid` that station on it):
+/// a receiver decodes it now.
+async fn decoded_on(st: &ApiState, ch: &str, sid: Option<u32>) -> Result<bool, Denied> {
+    let hex = sid.map(|s| format!("{s:04X}"));
+    match fetch(st, ApiRequest::Monitor { history: false }, Some("monitor false".into())).await? {
+        ApiReply::Json(_, v) => Ok(v["multiplexes"].as_array().is_some_and(|l| {
+            l.iter().any(|m| {
+                m["channel"].as_str() == Some(ch)
+                    && hex
+                        .as_deref()
+                        .is_none_or(|h| m["services"].as_array().is_some_and(|s| s.iter().any(|s| s["sid"].as_str() == Some(h))))
+            })
+        })),
+        _ => Ok(false),
+    }
+}
+
+#[derive(Deserialize)]
+struct ChannelQuery {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+/// The slide of a station; with `?channel=` one of a side receiver (with
+/// Monitoring, every multiplex mapped to a stream), known from /monitor.
+async fn slide(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, Path(id): Path<String>, Query(q): Query<ChannelQuery>) -> Response {
+    if let Err(d) = admit(&headers, &ci, Scope::Read) {
+        return d.into_response();
+    }
+    let Some(sid) = sid(&id) else { return json_error(StatusCode::BAD_REQUEST, "an SId in hex, e.g. 4C7E") };
+    let channel = q.channel.map(|c| c.trim().to_uppercase()).filter(|c| !c.is_empty());
+    let Some(ch) = channel else {
+        return match known(&st, sid, false).await {
+            Ok(true) => finish(&st, ApiRequest::Slide { sid, channel: None }, Some(format!("slide {sid:X}"))).await,
+            Ok(false) => json_error(StatusCode::NOT_FOUND, "no such service on the multiplex received now"),
+            Err(d) => d.into_response(),
+        };
+    };
+    // (only a channel and SId /monitor shows reach the radio thread)
+    let on = match decoded_on(&st, &ch, Some(sid)).await {
+        Ok(on) => on,
+        Err(d) => return d.into_response(),
+    };
+    if !on {
+        return json_error(StatusCode::NOT_FOUND, "no such service on a multiplex decoded now");
+    }
+    finish(&st, ApiRequest::Slide { sid, channel: Some(ch.clone()) }, Some(format!("slide {sid:X} {ch}"))).await
+}
 // (a logo also of a station of another multiplex heard before)
 service_endpoint!(logo, |sid| ApiRequest::Logo { sid }, "logo", true);
 
@@ -686,6 +832,39 @@ async fn tune(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, body: Resu
     finish(&st, ApiRequest::Tune { channel: body.channel, sid, who: c.who, admin }, None).await
 }
 
+/// The settings a monitoring program needs (the `settings` of /status), changed:
+/// `{"monitorAll": true, "backgroundPad": true, "tunerLocked": true,
+/// "idleScan": false, "streams": {"enabled": true, "max": 20}}`, any of them.
+/// Level: admin. Nothing else of the settings can be changed this way.
+async fn settings(State(st): State<ApiState>, ci: Ci, headers: HeaderMap, body: Result<Json<Value>, JsonRejection>) -> Response {
+    let c = match admit(&headers, &ci, Scope::Admin) {
+        Ok(c) => c,
+        Err(d) => return d.into_response(),
+    };
+    let Ok(Json(Value::Object(body))) = body else {
+        return json_error(StatusCode::BAD_REQUEST, "a JSON object of settings is needed, e.g. {\"monitorAll\": true}");
+    };
+    const KNOWN: [&str; 5] = ["monitorAll", "backgroundPad", "tunerLocked", "idleScan", "streams"];
+    if let Some(k) = body.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        return json_error(StatusCode::BAD_REQUEST, &format!("{k}: not one of {}", KNOWN.join(", ")));
+    }
+    let bools = ["monitorAll", "backgroundPad", "tunerLocked", "idleScan"];
+    if bools.iter().any(|k| body.get(*k).is_some_and(|v| !v.is_boolean())) {
+        return json_error(StatusCode::BAD_REQUEST, "monitorAll, backgroundPad, tunerLocked, idleScan: true or false");
+    }
+    if let Some(v) = body.get("streams") {
+        let ok = v.as_object().is_some_and(|o| {
+            o.keys().all(|k| k == "enabled" || k == "max")
+                && o.get("enabled").is_none_or(|x| x.is_boolean())
+                && o.get("max").is_none_or(|x| x.as_u64().is_some_and(|n| (1..=32).contains(&n)))
+        });
+        if !ok {
+            return json_error(StatusCode::BAD_REQUEST, "streams: {\"enabled\": true, \"max\": 1..32}");
+        }
+    }
+    finish(&st, ApiRequest::Settings { patch: Value::Object(body), who: c.who }, None).await
+}
+
 #[derive(Deserialize)]
 struct ScanBody {
     action: String,
@@ -725,13 +904,16 @@ pub fn router(radio: crossbeam_channel::Sender<Command>) -> Router {
         .route("/services", get(services))
         .route("/services/{sid}", get(service))
         .route("/services/{sid}/slide", get(slide))
+        .route("/services/{sid}/raw", get(raw))
         .route("/services/{sid}/logo", get(logo))
         .route("/signal", get(signal))
         .route("/tii", get(tii))
+        .route("/data", get(data))
         .route("/monitor", get(monitor))
         .route("/metrics", get(metrics))
         .route("/tune", post(tune))
         .route("/scan", post(scan))
+        .route("/settings", axum::routing::patch(settings))
         .fallback(|| async { json_error(StatusCode::NOT_FOUND, "no such endpoint (see /api/v1/openapi.json)") })
         .with_state(ApiState { radio })
 }

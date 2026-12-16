@@ -39,6 +39,7 @@ mod public;
 mod radio;
 mod radiodns;
 mod radiovis;
+mod rawaudio;
 mod rawrec;
 mod servermap;
 mod servicelist;
@@ -680,7 +681,7 @@ async fn desktop_slide_handler(
     headers: axum::http::HeaderMap,
     axum::extract::Path(sid): axum::extract::Path<u32>,
 ) -> axum::response::Response {
-    desktop_ask(&state, &headers, radio::ApiRequest::Slide { sid }).await
+    desktop_ask(&state, &headers, radio::ApiRequest::Slide { sid, channel: None }).await
 }
 
 /// Windows application: where the running MagicDAB leaves its port and

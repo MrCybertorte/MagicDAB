@@ -48,7 +48,7 @@
           "receiver"
         ],
         "summary": "State of the receiver",
-        "description": "Version, uptime, channel and frequency, input device, the multiplex (EId, label), the main station, listeners, a running scan, the signal. Level: read.",
+        "description": "Version, uptime, channel and frequency, input device, the multiplex (EId, label), the main station, listeners, a running scan, the signal. Level: read. `settings`: what a monitoring program needs set (Monitoring, DLS and slides of all services, the tuner locked or a fixed channel, the background scan, the streams, raw audio).",
         "responses": {
           "200": {
             "description": "The state",
@@ -96,7 +96,7 @@
           "receiver"
         ],
         "summary": "Transmitters heard (TII)",
-        "description": "TII codes (main, sub) with their levels and, where the transmitter list knows them, the transmitters with distance and bearing. Level: read.",
+        "description": "TII codes (main, sub) with their levels and, where the transmitter list knows them, the transmitters with distance and bearing. Level: read. Distances and bearings are from the position the receiver shows the public (Settings > Location, the dead zone); an Admin token gets them from its own position.",
         "responses": {
           "200": {
             "description": "TII",
@@ -121,7 +121,7 @@
           "monitoring"
         ],
         "summary": "Every multiplex decoded, with each station's loudness and errors",
-        "description": "The multiplex of the main receiver and those of the side receivers (listeners' own multiplexes; with Settings > Receiver > Monitoring every multiplex mapped to an EDI/ETI stream). Per multiplex: source, whether its input delivers, the signal. Per station: label, bitrate, DLS, and while its sound is decoded (listened to, streamed, or with Monitoring on: every station) the loudness after ITU-R BS.1770 in LUFS (momentary 400 ms, short-term 3 s, mean and highest of the last minute), the sample peak of the last minute in dBFS and how long it has been silent (momentary under -55 LUFS); the errors of the last minute and the decoder's totals. One call gives a script everything to poll. Level: read.",
+        "description": "The multiplex of the main receiver and those of the side receivers (listeners' own multiplexes; with Settings > Receiver > Monitoring every multiplex mapped to an EDI/ETI stream). Per multiplex: source, whether its input delivers, the signal. Per station: label, bitrate, DLS, the slide shown (time received, type, size; the picture at /services/{sid}/slide?channel=), and while its sound is decoded (listened to, streamed, or with Monitoring on: every station) the loudness after ITU-R BS.1770 in LUFS (momentary 400 ms, short-term 3 s, mean and highest of the last minute), the sample peak of the last minute in dBFS and how long it has been silent (momentary under -55 LUFS); the errors of the last minute and the decoder's totals. One call gives a script everything to poll. Level: read.",
         "responses": {
           "200": {
             "description": "The multiplexes",
@@ -207,7 +207,7 @@
           "receiver"
         ],
         "summary": "Tune the main receiver, choose its station",
-        "description": "`channel` tunes the main receiver (everybody on it moves); `sid` makes a station of that multiplex the main one (new listeners, the DTR-100). A running scan stops. Level: tune.",
+        "description": "`channel` tunes the main receiver (everybody on it moves); `sid` makes a station of that multiplex the main one (new listeners, the DTR-100). A running scan stops. While a token of this level is in use (any call within 30 s), the idle background scan leaves the tuner alone: a program that steers it (a fixed multiplex, a rotation) keeps it. Level: tune.",
         "requestBody": {
           "required": true,
           "content": {
@@ -382,7 +382,7 @@
           "multiplex"
         ],
         "summary": "Stations of the multiplex, with DLS",
-        "description": "The stations of the multiplex received now, each with what is decoded of it: DLS (and DL Plus tags), the slide being shown, audio format, errors. With `all=true`: every station of the station list (all multiplexes heard), without the live part. Level: read.",
+        "description": "The stations of the multiplex received now, each with what is decoded of it: DLS (and DL Plus tags), the slide being shown (`received`: when the picture changed, `seen`: when it last came whole, a repetition too), audio format, errors. With `all=true`: every station of the station list (all multiplexes heard), without the live part. Level: read.",
         "parameters": [
           {
             "name": "all",
@@ -454,10 +454,18 @@
           "multiplex"
         ],
         "summary": "The slide of a station (MOT slideshow or RadioVIS)",
-        "description": "The picture shown now, as it came (JPEG or PNG). Slides of the stations nobody listens to come only with Settings > Receiver > \"Decode DLS and slides of all services\". Level: read.",
+        "description": "The picture shown now, as it came (JPEG or PNG). Slides of the stations nobody listens to come only with Settings > Receiver > \"Decode DLS and slides of all services\". Level: read. With `channel`: the picture of a station of that multiplex of /monitor.",
         "parameters": [
           {
             "$ref": "#/components/parameters/Sid"
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "a station of a side receiver (Settings > Receiver > Monitoring: a multiplex mapped to an EDI/ETI stream), as /monitor lists it"
           }
         ],
         "responses": {
@@ -483,6 +491,56 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/services/{sid}/raw": {
+      "get": {
+        "tags": [
+          "multiplex"
+        ],
+        "summary": "A station's audio as broadcast",
+        "description": "The audio as it comes from the multiplex, nothing decoded or encoded for it: DAB+ as LOAS/LATM frames (each with its AudioSpecificConfig: 960-sample frames, SBR/PS signalled; ffmpeg `-f loas` reads it, its own decoder lacks SBR with 960-sample frames, libfaad2 has it), DAB as MPEG Layer II frames. An endless stream while the station is received; lost audio units are left out. Not counted against Settings > Streams \"max\". Level: read. With `channel`: a station of that multiplex of /monitor (a side receiver); without: the main receiver's.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Sid"
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "a station of a side receiver (Settings > Receiver > Monitoring: a multiplex mapped to an EDI/ETI stream), as /monitor lists it"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The audio, frame after frame",
+            "content": {
+              "audio/MP4A-LATM": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoToken"
+          },
+          "404": {
+            "description": "No audio of this station on that multiplex within 15 s"
+          },
+          "503": {
+            "description": "No multiplex received now, or too many raw listeners (300)"
           }
         }
       }
@@ -632,6 +690,92 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/data": {
+      "get": {
+        "summary": "Data services and their MOT carousels",
+        "description": "The data services of the multiplex received now (or, with `channel`, of a side receiver: Settings > Receiver > Monitoring) with their MOT carousels: the objects of the directory, how many and how much of them came this round, the segments of the objects being received, the last complete pass (its length in seconds, objects, bytes, when) and the list of objects (name, content type, size, bytes received, done). Level: read.",
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "a side receiver's multiplex, as /monitor lists it"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{type, channel, items: [...]}"
+          },
+          "404": {
+            "description": "no multiplex decoded on that channel"
+          }
+        }
+      }
+    },
+    "/settings": {
+      "patch": {
+        "tags": [
+          "receiver"
+        ],
+        "summary": "Change the settings a monitoring program needs",
+        "description": "Any of `monitorAll` (Monitoring), `backgroundPad` (DLS and slides of all services), `tunerLocked`, `idleScan` (the background scan, true/false), `streams` (`enabled`, `max` 1..32). Nothing else of the settings can be changed this way; the answer is the new `settings` of /status. Level: admin.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "monitorAll": {
+                    "type": "boolean"
+                  },
+                  "backgroundPad": {
+                    "type": "boolean"
+                  },
+                  "tunerLocked": {
+                    "type": "boolean"
+                  },
+                  "idleScan": {
+                    "type": "boolean"
+                  },
+                  "streams": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "max": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 32
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settings now"
+          },
+          "400": {
+            "description": "An unknown setting or a bad value"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoToken"
+          },
+          "403": {
+            "description": "The token's level is too low (admin needed)"
           }
         }
       }

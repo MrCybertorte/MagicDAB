@@ -278,6 +278,9 @@ impl Radio {
                 self.hub.broadcast(m, |c| c.service == Some(key) && c.on_main());
             }
             RxEvent::Encoded { key, data, aac } => {
+                if let Some(ch) = self.channel.as_deref() {
+                    crate::rawaudio::RAW.send(ch, key.sid, &data, aac);
+                }
                 let h = json!({"sid": key.sid, "aac": aac});
                 self.hub.broadcast(binary(BIN_ENCODED, &h, &data), |c| c.record && c.service == Some(key) && c.on_main());
             }
@@ -360,6 +363,7 @@ impl Radio {
                     return;
                 }
                 if object.is_image() && app_type == slideshow_app {
+                    self.services.entry(key).or_default().slide_seen = Some(chrono::Utc::now().timestamp());
                     let shown = self.services.get(&key).and_then(|st| st.slide.as_ref());
                     if shown.is_some_and(|(h, data)| {
                         h["transportId"] == object.transport_id && h["contentName"] == object.content_name.as_str() && **data == object.body

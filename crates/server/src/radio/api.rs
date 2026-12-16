@@ -25,14 +25,32 @@ pub enum ApiRequest {
     Service {
         sid: u32,
     },
+    /// `channel`: a station of a side receiver (an EDI/ETI stream decoded
+    /// beside the main multiplex), not of the main one.
     Slide {
         sid: u32,
+        channel: Option<String>,
     },
     Logo {
         sid: u32,
     },
     Signal,
-    Tii,
+    /// Monitoring settings changed (api.rs `settings`, checked there).
+    Settings {
+        patch: Value,
+        who: String,
+    },
+    /// `admin`: distances from the receiver's own position; otherwise from
+    /// the one others may see (the dead zone, Settings::public_location).
+    Tii {
+        admin: bool,
+    },
+    /// The data services (SPI, slideshow, TPEG...) of a multiplex and their
+    /// MOT carousels: the directory, what of it came, the last complete pass.
+    /// `channel`: a side receiver's multiplex instead of the main one.
+    Data {
+        channel: Option<String>,
+    },
     /// `admin`: a token of the admin level; below it, the channels the
     /// settings allow listeners (Settings > Access) bind the call as they
     /// bind a listener with the tuning password.
@@ -81,6 +99,9 @@ fn ok(v: Value) -> ApiReply {
 }
 
 /// The JSON of a message for the interface without its `type`.
+/// The client of settings changed through the API (no connection: its notices go nowhere).
+const API_CLIENT: u64 = u64::MAX;
+
 fn untyped(mut v: Value) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.remove("type");
@@ -175,9 +196,19 @@ impl Radio {
                 }
                 None => error(404, "no such service on the multiplex received now"),
             },
-            ApiRequest::Slide { sid } => {
+            ApiRequest::Slide { sid, channel } => {
                 let key = ServiceKey { sid, scids: 0 };
-                match self.services.get(&key).and_then(|s| s.slide.clone().or_else(|| s.vis_slide.clone())) {
+                let main = channel.as_deref().is_none_or(|c| self.channel.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(c)));
+                let slide = if main {
+                    self.services.get(&key).and_then(|s| s.slide.clone().or_else(|| s.vis_slide.clone()))
+                } else {
+                    let ch = channel.as_deref().unwrap_or("");
+                    self.slots
+                        .iter()
+                        .find(|e| e.kind != slots::Kind::Playback && e.channel.eq_ignore_ascii_case(ch))
+                        .and_then(|e| e.slot.slide(key))
+                };
+                match slide {
                     Some((meta, data)) => ApiReply::Bytes(meta["mime"].as_str().unwrap_or("image/jpeg").to_string(), data),
                     None => error(404, "no slide of this service (yet)"),
                 }
@@ -192,7 +223,38 @@ impl Radio {
                 }
             }
             ApiRequest::Signal => ok(untyped(self.signal_json())),
-            ApiRequest::Tii => ok(untyped(self.tii_json())),
+            ApiRequest::Settings { patch, who } => {
+                // (into the form apply_settings takes: whole objects of the current values)
+                let mut s = patch.clone();
+                if let Some(on) = patch.get("idleScan").and_then(|v| v.as_bool()) {
+                    let mut i = serde_json::to_value(&self.settings.idle_scan).unwrap_or_default();
+                    i["enabled"] = json!(on);
+                    s["idleScan"] = i;
+                }
+                if let Some(st) = patch.get("streams") {
+                    let mut v = serde_json::to_value(&self.settings.streams).unwrap_or_default();
+                    for k in ["enabled", "max"] {
+                        if let Some(x) = st.get(k) {
+                            v[k] = x.clone();
+                        }
+                    }
+                    s["streams"] = v;
+                }
+                log::info!("settings from the API ({who}): {patch}");
+                self.apply_settings(API_CLIENT, &s);
+                ok(untyped(self.api_status())["settings"].clone())
+            }
+            ApiRequest::Tii { admin } => ok(untyped(if admin { self.tii_json() } else { self.tii.clone() })),
+            ApiRequest::Data { channel } => {
+                let main = channel.as_deref().is_none_or(|c| self.channel.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(c)));
+                if main {
+                    return ok(self.data_progress_json());
+                }
+                match self.data_progress_of(channel.as_deref().unwrap_or("")) {
+                    Some(v) => ok(v),
+                    None => error(404, "no multiplex decoded on that channel"),
+                }
+            }
             ApiRequest::Tune { channel, sid, who, admin } => self.api_tune(channel, sid, &who, admin),
             ApiRequest::Monitor { history } => ok(self.api_monitor(history)),
             ApiRequest::AppPlay { play, channel, sid } => {
@@ -254,6 +316,20 @@ impl Radio {
             None => Value::Null,
         };
         v["signal"] = untyped(self.signal_json());
+        // (what a monitoring program needs set to measure every station without
+        // gaps: MagicDAB Monitor tells the admin what to change; no secrets)
+        let st = &self.settings;
+        v["settings"] = json!({
+            "monitorAll": st.monitor_all,
+            "backgroundPad": st.background_pad,
+            "tunerLocked": st.tuner_locked,
+            "lockChannel": st.lock_channel,
+            "idleScan": st.idle_scan.enabled,
+            "listenerMultiplex": st.listener_multiplex,
+            "maxServices": st.max_services,
+            "streams": { "enabled": st.streams.enabled, "max": st.streams.max },
+            "rawAudio": true,
+        });
         v
     }
 
@@ -337,7 +413,7 @@ impl Radio {
         v["dls"] = st.and_then(|s| s.dls.as_ref()).map(|d| untyped(dls_json(key, d))).unwrap_or(Value::Null);
         v["slide"] = st
             .and_then(|s| s.slide.as_ref().or(s.vis_slide.as_ref()))
-            .map(|(meta, data)| json!({"mime": meta["mime"], "contentName": meta["contentName"], "size": data.len(), "received": meta["received"]}))
+            .map(|(meta, data)| json!({"mime": meta["mime"], "contentName": meta["contentName"], "size": data.len(), "received": meta["received"], "seen": st.and_then(|s| s.slide_seen)}))
             .unwrap_or(Value::Null);
         v["format"] = st.and_then(|s| s.format.as_ref()).map(|(f, b)| untyped(format_json(key, f, *b))).unwrap_or(Value::Null);
         v["stats"] = st.and_then(|s| s.stats.as_ref()).map(|s| untyped(stats_json(key, s))).unwrap_or(Value::Null);
@@ -462,6 +538,11 @@ pub(super) fn mux_json(
                 "bitrate": v["bitrate"],
                 "codec": v["codec"],
                 "dls": services.get(&key).and_then(|st| st.dls.as_ref()).map(|d| d.text.clone()),
+                // (the picture itself: /services/{sid}/slide?channel=)
+                "slide": services
+                    .get(&key)
+                    .and_then(|st| st.slide.as_ref().or(st.vis_slide.as_ref()))
+                    .map(|(meta, data)| json!({"received": meta["received"], "mime": meta["mime"], "size": data.len(), "seen": services.get(&key).and_then(|st| st.slide_seen)})),
                 "audio": audio,
                 "errors": errors,
             })

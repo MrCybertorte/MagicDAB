@@ -254,6 +254,11 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// The picture a station shows now (MOT slideshow or RadioVIS), for the API.
+    pub fn slide(&self, key: ServiceKey) -> Option<(Value, Arc<Vec<u8>>)> {
+        self.services.get(&key).and_then(|s| s.slide.clone().or_else(|| s.vis_slide.clone()))
+    }
+
     /// What the statistics read: the receiver's time, the encoders, the bytes
     /// of a stream, the stations.
     pub fn stats_parts(&self) -> (&ReceiverHandle, &AudioHub, Option<u64>, &Ensemble) {
@@ -615,6 +620,14 @@ impl Radio {
         self.send_slot_view(client);
     }
 
+    /// The data services of a side receiver's multiplex with their carousels (the API).
+    pub(super) fn data_progress_of(&self, channel: &str) -> Option<serde_json::Value> {
+        self.slots
+            .iter()
+            .find(|e| e.kind != Kind::Playback && e.channel.eq_ignore_ascii_case(channel))
+            .map(|e| data_progress_json(Some(e.channel.as_str()), &e.slot.ensemble, &e.slot.data_progress, true))
+    }
+
     /// The progress of the data services of the receiver a client listens
     /// to, with the objects of the carousels.
     pub(super) fn data_progress_for(&self, client: u64) -> serde_json::Value {
@@ -891,7 +904,13 @@ impl Radio {
                 s.audio.remove(k);
             }
             s.decoding = set;
-            let rec = self.hub.recorded_services(id);
+            let mut rec = self.hub.recorded_services(id);
+            for sid in crate::rawaudio::RAW.wanted(&e.channel) {
+                let k = ServiceKey { sid, scids: 0 };
+                if s.decoding.contains(&k) && !rec.contains(&k) {
+                    rec.push(k);
+                }
+            }
             for k in rec.iter().filter(|k| !s.recording.contains(k)) {
                 s.rx.send(RxCommand::RecordEncoded(*k, true));
             }
@@ -1211,6 +1230,7 @@ impl Radio {
                 self.hub.broadcast(m, |c| c.slot == id && c.service == Some(key));
             }
             RxEvent::Encoded { key, data, aac } => {
+                crate::rawaudio::RAW.send(channel, key.sid, &data, aac);
                 let h = json!({"sid": key.sid, "aac": aac});
                 self.hub.broadcast(binary(BIN_ENCODED, &h, &data), |c| c.slot == id && c.record && c.service == Some(key));
             }
@@ -1264,6 +1284,7 @@ impl Radio {
                 {
                     return;
                 }
+                s.services.entry(key).or_default().slide_seen = Some(chrono::Utc::now().timestamp());
                 let shown = s.services.get(&key).and_then(|st| st.slide.as_ref());
                 if shown.is_some_and(|(h, data)| {
                     h["transportId"] == object.transport_id && h["contentName"] == object.content_name.as_str() && **data == object.body

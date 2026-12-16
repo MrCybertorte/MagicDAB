@@ -812,7 +812,7 @@ function Receiver() {
           <Toggle checked={!!streams.enabled} onChange={(v) => setStreams({ ...streams, enabled: v })} />
         </Row>
         <Row label={t('streams_max')} hint={t('set_streams_max_hint')}>
-          <input type="number" className="num" min={1} max={16} disabled={!streams.enabled} value={streams.max} onChange={(e) => setStreams({ ...streams, max: Math.max(1, Math.min(16, parseInt(e.target.value) || 1)) })} />
+          <input type="number" className="num" min={1} max={32} disabled={!streams.enabled} value={streams.max} onChange={(e) => setStreams({ ...streams, max: Math.max(1, Math.min(32, parseInt(e.target.value) || 1)) })} />
         </Row>
         <Row label={t('streams_bitrate')}>
           <select value={streams.bitrate} disabled={!streams.enabled} onChange={(e) => setStreams({ ...streams, bitrate: parseInt(e.target.value) })}>

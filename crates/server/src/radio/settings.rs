@@ -392,7 +392,7 @@ impl Radio {
         }
         if let Some(v) = s.get("streams") {
             if let Ok(st) = serde_json::from_value::<config::StreamSettings>(v.clone()) {
-                self.settings.streams = config::StreamSettings { max: st.max.clamp(1, 16), bitrate: st.bitrate.clamp(32, 256), ..st };
+                self.settings.streams = config::StreamSettings { max: st.max.clamp(1, 32), bitrate: st.bitrate.clamp(32, 256), ..st };
                 // (a new bitrate takes new encoders; what may be streamed follows at once)
                 self.stream_encoders.clear();
                 self.streams_policy_at = Instant::now() - Duration::from_secs(2);

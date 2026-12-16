@@ -74,6 +74,8 @@ pub struct AudioStats {
     pub audio_bytes: u64,
     pub pad_bytes: u64,
     pub decode_errors: u64,
+    /// Whole DLS labels received, repetitions included (the text still comes).
+    pub dls_labels: u64,
 }
 
 /// Minimal MSB-first bit writer.
@@ -546,7 +548,9 @@ impl AudioDecoder {
         for ev in events.drain(..) {
             match ev {
                 PadEvent::Dls(dg) => {
-                    if let Some(label) = self.dls.process(&dg) {
+                    let label = self.dls.process(&dg);
+                    self.stats.dls_labels = self.dls.complete;
+                    if let Some(label) = label {
                         out.push(ServiceEvent::Label(label));
                     }
                 }

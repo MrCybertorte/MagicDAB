@@ -102,6 +102,9 @@ pub struct DlsDecoder {
     shown_toggle: Option<bool>,
     /// Raw DL Plus command waiting for the matching label.
     pending_plus: Option<(bool, Vec<u8>)>,
+    /// Times a whole label was put together, repetitions of the one shown too
+    /// (whether the station still sends its text; `process` says only changes).
+    pub complete: u64,
 }
 
 impl DlsDecoder {
@@ -110,7 +113,9 @@ impl DlsDecoder {
     }
 
     pub fn reset(&mut self) {
+        let complete = self.complete;
         *self = Self::default();
+        self.complete = complete;
     }
 
     pub fn current(&self) -> &DynamicLabel {
@@ -172,6 +177,7 @@ impl DlsDecoder {
             bytes.extend_from_slice(self.segments[i].as_ref().unwrap());
         }
         let text = charset::decode(&bytes, self.charset);
+        self.complete += 1;
         self.shown_toggle = self.toggle;
         if text == self.current.text && self.pending_plus.is_none() {
             return None;

@@ -156,6 +156,10 @@ struct Activity {
 struct ServiceState {
     dls: Option<DynamicLabel>,
     slide: Option<(Value, Arc<Vec<u8>>)>,
+    /// When the last slide came whole (Unix time), a repetition of the one
+    /// shown too: a station sending one picture over and over still sends
+    /// (the API's "seen"; "received" is when the picture changed).
+    slide_seen: Option<i64>,
     /// Slide being received.
     slide_progress: Option<magicdab_dab::mot::ObjectProgress>,
     /// RadioVIS picture and text.
@@ -1666,7 +1670,12 @@ impl Radio {
             // the tuner is free while nobody listens (an open page does not use
             // it, a stream's player does) and nobody watches the signal or the
             // transmitters of its channel (those views show the tuner's input)
-            if !self.hub.any(|c| c.audio || c.subs.spectrum || c.subs.tii_pairs) && self.streams_wanted.is_empty() {
+            // (nor while a program steers it through the API: a token that may tune
+            // used within the last half minute, api::tuner_client_active)
+            if !self.hub.any(|c| c.audio || c.subs.spectrum || c.subs.tii_pairs)
+                && self.streams_wanted.is_empty()
+                && !crate::api::tuner_client_active(30)
+            {
                 let since = *self.idle_since.get_or_insert_with(Instant::now);
                 let idle = Duration::from_secs(self.settings.idle_scan.idle_minutes as u64 * 60);
                 let interval = Duration::from_secs(self.settings.idle_scan.interval_minutes as u64 * 60);

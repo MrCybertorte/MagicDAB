@@ -523,7 +523,15 @@ impl Radio {
             self.notice(client, "warning", "station_not_decoded");
         }
         self.told_not_decoded = left_out;
-        let rec = self.hub.recorded_services(0);
+        let mut rec = self.hub.recorded_services(0);
+        if let Some(ch) = self.channel.as_deref() {
+            for sid in crate::rawaudio::RAW.wanted(ch) {
+                let k = ServiceKey { sid, scids: 0 };
+                if self.decoding.contains(&k) && !rec.contains(&k) {
+                    rec.push(k);
+                }
+            }
+        }
         for k in rec.iter().filter(|k| !self.recording.contains(k)) {
             self.rx.send(RxCommand::RecordEncoded(*k, true));
         }
