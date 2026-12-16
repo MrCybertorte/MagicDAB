@@ -462,7 +462,7 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
                           className={'st-row' + (isPlaying(s.sid, e.channel) && isCur ? ' selected' : '') + (blocked ? ' blocked' : '')}
                           onClick={() => selectService(s.sid, s.scids, e.channel)}
                         >
-                          <Logo label={s.label} sid={s.sid} ecc={s.ecc ?? e.ecc} small />
+                          <Logo label={s.label} sid={s.sid} ecc={s.ecc ?? e.ecc} eid={e.eid} small />
                           <div className="st-txt">
                             <div className="st-name">{s.label}</div>
                             <div className="st-sub hint">

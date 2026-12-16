@@ -152,9 +152,12 @@ impl Radio {
                     let mut v = untyped(self.service_list_json());
                     for e in v["ensembles"].as_array_mut().into_iter().flatten() {
                         let ecc = e["ecc"].as_u64().unwrap_or(0) as u8;
+                        let eid = e["eid"].as_u64().map(|x| x as u16);
                         for s in e["services"].as_array_mut().into_iter().flatten() {
                             let (Some(sid), ecc) = (s["sid"].as_u64(), s["ecc"].as_u64().map_or(ecc, |x| x as u8)) else { continue };
-                            s["logo"] = json!(self.spi.best_logo(sid as u32, ecc).map(|(file, _)| file));
+                            let conflict = self.service_list.sid_conflict(sid as u32, ecc);
+                            s["logo"] =
+                                json!(self.spi.best_logo(sid as u32, ecc, s["label"].as_str(), eid, conflict).map(|(file, _)| file));
                         }
                     }
                     return ok(v);
@@ -181,8 +184,9 @@ impl Radio {
             }
             ApiRequest::Logo { sid } => {
                 let ecc = self.ensemble.services.get(&sid).and_then(|s| s.ecc).or(self.ensemble.ecc).unwrap_or(0);
+                let label = self.ensemble.services.get(&sid).and_then(|s| s.label.as_ref()).map(|l| l.text.as_str());
                 // (the file read by the caller's side, not here)
-                match self.spi.best_logo(sid, ecc) {
+                match self.spi.best_logo(sid, ecc, label, self.ensemble.eid, self.service_list.sid_conflict(sid, ecc)) {
                     Some((file, mime)) => ApiReply::File(mime, self.spi.file_path(&file)),
                     None => error(404, "no logo of this service"),
                 }

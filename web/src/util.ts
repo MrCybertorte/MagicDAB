@@ -66,6 +66,78 @@ export function channelForKhz(channels: { name: string; frequency: number }[] | 
 }
 
 /** Initials used for a service without logo. */
+/** A station name for comparing: its letters and digits, small. */
+function nameKey(s: string) {
+  return Array.from(s).filter((c) => /[\p{L}\p{N}]/u.test(c)).join('').toLowerCase()
+}
+
+/** How alike two station names are, 0..1: one within the other 1 ("KITE101!" and
+ * "Kite 101"), else the share of letter pairs in common ("R.KESTREL" and "Radio
+ * Kestrel" 0.67, "KITE101!" and "MÖWE JAZZ" 0). As radiodns.rs similar. */
+export function similar(a: string, b: string) {
+  const [x, y] = [nameKey(a), nameKey(b)]
+  if (!x || !y) return 0
+  if (x.includes(y) || y.includes(x)) return 1
+  const pairs = (s: string) => {
+    const c = Array.from(s)
+    return c.slice(1).map((ch, i) => c[i] + ch)
+  }
+  const [p, q] = [pairs(x), pairs(y)]
+  const total = p.length + q.length
+  let common = 0
+  for (const pair of p) {
+    const i = q.indexOf(pair)
+    if (i >= 0) {
+      q.splice(i, 1)
+      common++
+    }
+  }
+  return total ? (2 * common) / total : 0
+}
+
+export function sameStation(a: string, b: string) {
+  return similar(a, b) >= 0.5
+}
+
+const conflictCache = new WeakMap<object, Set<string>>()
+
+/** The SIds (`ecc:sid`) given to two stations in the station list: heard under
+ * two names not alike (KITE101! and MÖWE JAZZ, C5A7). As
+ * servicelist.rs sid_conflict. */
+export function sidConflicts(list: { ecc: number; services: { sid: number; ecc: number | null; label: string }[] }[]): Set<string> {
+  const cached = conflictCache.get(list)
+  if (cached) return cached
+  const names = new Map<string, string[]>()
+  for (const e of list) {
+    for (const s of e.services) {
+      if (!s.label.trim()) continue
+      const key = `${s.ecc ?? e.ecc}:${s.sid}`
+      const seen = names.get(key) ?? []
+      if (seen.every((n) => !sameStation(n, s.label))) seen.push(s.label)
+      names.set(key, seen)
+    }
+  }
+  const out = new Set([...names].filter(([, n]) => n.length > 1).map(([k]) => k))
+  conflictCache.set(list, out)
+  return out
+}
+
+/** The logos of one station among those under its SId: all of them, unless the
+ * SId is given to two stations (`conflict`); then those its own multiplex sent,
+ * else those whose station name is nearest its label (at least half alike),
+ * else none. As spi.rs for_station. */
+export function forStation<T extends { label?: string; eid?: number }>(list: T[], label: string | undefined, eid: number | undefined, conflict: boolean): T[] {
+  if (!conflict) return list
+  if (eid !== undefined) {
+    const own = list.filter((v) => v.eid === eid)
+    if (own.length) return own
+  }
+  if (!label) return []
+  const score = (v: T) => (v.label ? similar(v.label, label) : 0)
+  const best = Math.max(0, ...list.map(score))
+  return best < 0.5 ? [] : list.filter((v) => score(v) >= best - 1e-9)
+}
+
 export function initials(label: string) {
   const words = label.replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean)
   if (words.length === 0) return '?'

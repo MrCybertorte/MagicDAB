@@ -49,18 +49,21 @@ export function Logo({
   small,
   plain,
   ensemble,
+  eid,
   onClick,
 }: {
   label: string
   sid: number
   ecc?: number | null
+  /** The multiplex the station is listed on (an SId given to two stations: its logo). */
+  eid?: number
   small?: boolean
   plain?: boolean
   /** `sid` is a multiplex's EId: its own logo only. */
   ensemble?: boolean
   onClick?: () => void
 }) {
-  const logo = useLogoUrl(sid, small ? 36 : 40, ecc, ensemble)
+  const logo = useLogoUrl(sid, small ? 36 : 40, ecc, ensemble, ensemble ? undefined : label, eid)
   const url = plain ? undefined : logo
   return (
     <div

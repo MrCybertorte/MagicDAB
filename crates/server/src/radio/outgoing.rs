@@ -81,7 +81,10 @@ impl Radio {
                 id: format!("{}-{}", c.main, c.sub),
             })
         });
-        let logo = svc.and_then(|s| self.spi.best_logo(s.sid, s.ecc.or(ens.ecc).unwrap_or(0)));
+        let logo = svc.and_then(|s| {
+            let ecc = s.ecc.or(ens.ecc).unwrap_or(0);
+            self.spi.best_logo(s.sid, ecc, s.label.as_ref().map(|l| l.text.as_str()), ens.eid, self.service_list.sid_conflict(s.sid, ecc))
+        });
         let info = crate::public::PublicInfo {
             no_index: self.settings.no_index,
             chat_enabled: self.settings.chat_enabled,

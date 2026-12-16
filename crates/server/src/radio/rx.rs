@@ -441,11 +441,19 @@ impl Radio {
                 .service_list
                 .ensembles
                 .iter()
-                .filter(|e| e.eid != eid && e.services.iter().any(|x| x.sid == s.sid && x.ecc.unwrap_or(e.ecc) == ecc))
+                .filter(|e| {
+                    e.eid != eid
+                        && e.services.iter().any(|x| {
+                            x.sid == s.sid
+                                && x.ecc.unwrap_or(e.ecc) == ecc
+                                && s.label.as_ref().is_none_or(|l| radiodns::same_station(&x.label, &l.text))
+                        })
+                })
                 .map(|e| e.eid)
                 .collect();
             let pi_days = if pi { days.to_vec() } else { Vec::new() };
-            let _ = tx.send(radiodns::Request { sid: s.sid, ecc, eid, scids: 0, other_eids, known: known.clone(), logos, pi_days });
+            let label = s.label.as_ref().map(|l| l.text.clone()).unwrap_or_default();
+            let _ = tx.send(radiodns::Request { sid: s.sid, ecc, eid, scids: 0, other_eids, label, known: known.clone(), logos, pi_days });
         }
     }
 

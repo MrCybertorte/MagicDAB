@@ -403,7 +403,7 @@ function ServicePanel({ svc }: { svc?: Service }) {
   const useRadioDns = useStore((s) => s.useRadioDns)
   const [preferVis, setPreferVis] = useState(false)
   const linkInfo = useStore((s) => s.linkInfo)
-  const slideLogo = useSlideLogoUrl(svc?.sid)
+  const slideLogo = useSlideLogoUrl(svc?.sid, undefined, svc?.label)
   const parentLabel = useStore((s) => (svc?.scids ? findService(s.ensemble, svc.sid)?.label : undefined))
   // The multiplex arrives with errors in its FIC (better protected than any
   // station): a station without audio is too weak, not without it. A weak one

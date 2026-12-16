@@ -937,7 +937,7 @@ impl Radio {
                 self.on_message(client, msg)
             }
             Command::RadioDnsLogo(l) => {
-                if self.spi.add_logo(l.sid, l.ecc, l.width, l.height, &l.data, "RadioDNS", &l.url) {
+                if self.spi.add_radiodns_logo(l.sid, l.ecc, l.label.as_deref(), l.eid, l.width, l.height, &l.data, &l.url) {
                     self.logos_dirty = true;
                     self.logos_changed = Some(Instant::now());
                 }

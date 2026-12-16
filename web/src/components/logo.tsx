@@ -5,7 +5,7 @@ import type { Store } from '../store'
 import { useT } from '../i18n'
 import { requestLogo } from '../ws'
 import type { LogoVariant } from '../types'
-import { dateTime } from '../util'
+import { dateTime, forStation, sidConflicts } from '../util'
 
 /** Pick the best logo variant for a target display size. */
 export function pickLogo(variants: LogoVariant[] | undefined, size: number): LogoVariant | undefined {
@@ -27,12 +27,12 @@ export function pickSlideLogo(variants: LogoVariant[] | undefined): LogoVariant 
   return largest.height >= 240 ? largest : undefined
 }
 
-export function useLogoUrl(sid: number | undefined, size: number, ecc?: number | null, ensemble?: boolean): string | null {
-  return useLogo(sid, ecc, (variants) => pickLogo(variants, size), ensemble)
+export function useLogoUrl(sid: number | undefined, size: number, ecc?: number | null, ensemble?: boolean, label?: string, eid?: number): string | null {
+  return useLogo(sid, ecc, (variants) => pickLogo(variants, size), ensemble, label, eid)
 }
 
-export function useSlideLogoUrl(sid: number | undefined, ecc?: number | null): string | null {
-  return useLogo(sid, ecc, pickSlideLogo)
+export function useSlideLogoUrl(sid: number | undefined, ecc?: number | null, label?: string): string | null {
+  return useLogo(sid, ecc, pickSlideLogo, false, label)
 }
 
 /** The ECC of a service of the multiplex received now: its own, else the multiplex's. */
@@ -45,12 +45,17 @@ function currentEcc(s: Store, sid: number | undefined): number | null {
  * country), so its logos are not this one's; logos without an ECC fit any. With
  * `ensemble`, a multiplex's own logos by its EId: never a station's of the same
  * number (London S C225 is BBC Radio 5 Live's SId, issue #18). */
-export function useLogoVariants(sid: number | undefined, ecc?: number | null, ensemble?: boolean): LogoVariant[] | undefined {
+export function useLogoVariants(sid: number | undefined, ecc?: number | null, ensemble?: boolean, label?: string, eid?: number): LogoVariant[] | undefined {
   const all = useStore((s) => (sid !== undefined ? s.logos[(ensemble ? 'ens:' : '') + sid.toString(16).toUpperCase()] : undefined))
   const useRadioDns = useStore((s) => s.useRadioDns)
   const own = useStore((s) => (ensemble ? (s.ensemble.ecc ?? null) : currentEcc(s, sid)))
   const want = ecc ?? own
-  return all?.filter((v) => (useRadioDns || v.source !== 'RadioDNS') && (!want || !v.ecc || v.ecc === want))
+  // (an SId given to two stations: the logos of this one only; its multiplex the one
+  // received now when the station is on it)
+  const conflict = useStore((s) => !ensemble && sid !== undefined && !!want && sidConflicts(s.serviceList).has(`${want}:${sid}`))
+  const here = useStore((s) => (sid !== undefined && s.ensemble.services?.some((x) => x.sid === sid) ? (s.ensemble.eid ?? undefined) : undefined))
+  const list = all?.filter((v) => (useRadioDns || v.source !== 'RadioDNS') && (!want || !v.ecc || v.ecc === want))
+  return list && forStation(list, label, eid ?? here, conflict)
 }
 
 function useLogo(
@@ -58,8 +63,10 @@ function useLogo(
   ecc: number | null | undefined,
   pick: (variants: LogoVariant[] | undefined) => LogoVariant | undefined,
   ensemble?: boolean,
+  label?: string,
+  eid?: number,
 ): string | null {
-  const v = pick(useLogoVariants(sid, ecc, ensemble))
+  const v = pick(useLogoVariants(sid, ecc, ensemble, label, eid))
   const url = useStore((s) => (v ? s.logoUrls[v.id] : undefined))
   useEffect(() => {
     if (v && !url) requestLogo(v.id)

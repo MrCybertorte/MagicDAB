@@ -186,6 +186,21 @@ pub fn now() -> i64 {
 }
 
 impl ServiceList {
+    /// Whether one SId and ECC is given to two stations here: heard under two
+    /// names not alike (KITE101! and MÖWE JAZZ, C5A7).
+    /// Only then do their logos go by multiplex and name (spi.rs best_logo).
+    pub fn sid_conflict(&self, sid: u32, ecc: u8) -> bool {
+        let mut names: Vec<&str> = Vec::new();
+        for e in &self.ensembles {
+            for s in e.services.iter().filter(|s| s.sid == sid && s.ecc.unwrap_or(e.ecc) == ecc && !s.label.trim().is_empty()) {
+                if names.iter().all(|n| !crate::radiodns::same_station(n, &s.label)) {
+                    names.push(&s.label);
+                }
+            }
+        }
+        names.len() > 1
+    }
+
     pub fn load(dir: &Path) -> Self {
         std::fs::read_to_string(path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
@@ -480,6 +495,25 @@ fn path(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_sid_given_to_two_stations_is_a_conflict() {
+        let svc = |sid: u32, label: &str| serde_json::json!({"sid": sid, "scids": 0, "label": label, "short": "", "pty": null, "codec": "DAB+", "bitrate": 96, "ecc": null});
+        let ens = |ch: &str, eid: u16, services: Vec<serde_json::Value>| serde_json::json!({"channel": ch, "frequency": 0, "eid": eid, "ecc": 0xE1, "label": ch, "short": "", "services": services, "lastSeen": 0});
+        let list: ServiceList = serde_json::from_value(serde_json::json!({"ensembles": [
+            ens("5A", 0xC7A1, vec![svc(0xC5A7, "KITE101!"), svc(0xC0E6, "Ashvale Radio")]),
+            ens("9A", 0xC7B2, vec![svc(0xC5A7, "MÖWE JAZZ"), svc(0xC0E6, "ASHVALE RADIO")]),
+            ens("9C", 0xC7C3, vec![svc(0xC5A7, "MÖWE JAZZ"), svc(0xC0F2, "R.KESTREL")]),
+            ens("11A", 0xC7C4, vec![svc(0xC0F2, "Radio Kestrel")]),
+        ]}))
+        .unwrap();
+        assert!(list.sid_conflict(0xC5A7, 0xE1));
+        // the same station spelt otherwise is none
+        assert!(!list.sid_conflict(0xC0E6, 0xE1));
+        assert!(!list.sid_conflict(0xC0F2, 0xE1));
+        // another ECC is another country
+        assert!(!list.sid_conflict(0xC5A7, 0xE2));
+    }
     use magicdab_dab::ensemble::{Component, Label, Subchannel, UserApp};
     use magicdab_dab::puncture::Protection;
 

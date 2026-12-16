@@ -31,6 +31,40 @@ pub struct LogoVariant {
     /// be the SId of a station (London S, C225, and BBC Radio 5 Live, issue #18).
     #[serde(default, skip_serializing_if = "is_false")]
     pub ensemble: bool,
+    /// The station the logo is of (RadioDNS: fetched for; SPI: its label on
+    /// the multiplex that sent it) and that multiplex (RadioDNS: the one the
+    /// station was received on). Used only where one SId and ECC is given to
+    /// two stations (`for_station`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eid: Option<u16>,
+}
+
+/// The logos of one station among those kept under its SId and ECC: all of
+/// them, unless the SId is given to two stations here (`conflict`,
+/// ServiceList::sid_conflict). Then those its own multiplex sent (`eid`), else
+/// those whose station name is nearest its label, at least half alike: SPI
+/// may write a name a little otherwise ("KITE 101!" for "KITE101!"). None when
+/// nothing is sure (KITE101! and MÖWE JAZZ, both C5A7).
+/// As forStation of the web (logo.tsx).
+pub fn for_station<'a>(list: Vec<&'a LogoVariant>, label: Option<&str>, eid: Option<u16>, conflict: bool) -> Vec<&'a LogoVariant> {
+    if !conflict {
+        return list;
+    }
+    if let Some(e) = eid {
+        let own: Vec<&LogoVariant> = list.iter().copied().filter(|v| v.eid == Some(e)).collect();
+        if !own.is_empty() {
+            return own;
+        }
+    }
+    let Some(label) = label else { return Vec::new() };
+    let score = |v: &LogoVariant| v.label.as_deref().map_or(0.0, |l| crate::radiodns::similar(l, label));
+    let best = list.iter().map(|v| score(v)).fold(0.0, f64::max);
+    if best < 0.5 {
+        return Vec::new();
+    }
+    list.into_iter().filter(|v| score(v) >= best - 1e-9).collect()
 }
 
 fn is_false(b: &bool) -> bool {
@@ -475,19 +509,49 @@ impl SpiStore {
 
     /// Store a logo image (a picture by its bytes: PNG, JPEG, GIF, WebP,
     /// BMP); returns true when something changed.
+    #[cfg(test)]
     pub fn add_logo(&mut self, sid: u32, ecc: u8, width: u16, height: u16, data: &[u8], source: &str, url: &str) -> bool {
-        self.put_logo(sid, ecc, false, width, height, data, source, url)
+        self.put_logo(sid, ecc, false, width, height, data, source, url, None, None)
+    }
+
+    /// A logo from RadioDNS, with the station it was fetched for: its name and
+    /// the ensemble it was received on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_radiodns_logo(
+        &mut self,
+        sid: u32,
+        ecc: u8,
+        label: Option<&str>,
+        eid: Option<u16>,
+        width: u16,
+        height: u16,
+        data: &[u8],
+        url: &str,
+    ) -> bool {
+        self.put_logo(sid, ecc, false, width, height, data, "RadioDNS", url, label, eid)
     }
 
     /// Store a multiplex's own logo (SPI), apart from those of the stations
     /// (the carousel does it in `on_object`; for the tests).
     #[cfg(test)]
     pub fn add_ensemble_logo(&mut self, eid: u16, ecc: u8, width: u16, height: u16, data: &[u8], url: &str) -> bool {
-        self.put_logo(eid as u32, ecc, true, width, height, data, "SPI", url)
+        self.put_logo(eid as u32, ecc, true, width, height, data, "SPI", url, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn put_logo(&mut self, sid: u32, ecc: u8, ensemble: bool, width: u16, height: u16, data: &[u8], source: &str, url: &str) -> bool {
+    fn put_logo(
+        &mut self,
+        sid: u32,
+        ecc: u8,
+        ensemble: bool,
+        width: u16,
+        height: u16,
+        data: &[u8],
+        source: &str,
+        url: &str,
+        label: Option<&str>,
+        eid: Option<u16>,
+    ) -> bool {
         if data.is_empty() || data.len() > 2_000_000 {
             return false;
         }
@@ -498,7 +562,17 @@ impl SpiStore {
             return false;
         }
         let (w, h) = image_size(data).unwrap_or((width, height));
-        let id = format!("{}{ecc:02x}{sid:04x}-{w}x{h}-{}", if ensemble { "ens-" } else { "" }, source.to_lowercase());
+        let mut id = format!("{}{ecc:02x}{sid:04x}-{w}x{h}-{}", if ensemble { "ens-" } else { "" }, source.to_lowercase());
+        // (another station's logo of this size under the same SId: both kept,
+        // this one under its multiplex or name)
+        if let (Some(l), Some(v)) = (label, self.index.logos.iter().find(|v| v.id == id)) {
+            if v.label.as_deref().is_some_and(|o| !crate::radiodns::same_station(o, l)) {
+                id = match eid {
+                    Some(e) => format!("{id}-{e:04x}"),
+                    None => format!("{id}-{}", crate::radiodns::name_key(l)),
+                };
+            }
+        }
         let file = format!("{id}.{}", ext_for(&mime));
         if source == "SPI" && !ensemble {
             use sha2::Digest;
@@ -511,7 +585,11 @@ impl SpiStore {
         if let Some(v) = self.index.logos.iter().find(|v| v.id == id) {
             // the same picture again (a new one under the same name and size
             // replaces it)
-            if v.size == data.len() && v.url == url && std::fs::read(self.dir.join(&v.file)).is_ok_and(|d| d == data) {
+            if v.size == data.len()
+                && v.url == url
+                && v.label.as_deref() == label
+                && std::fs::read(self.dir.join(&v.file)).is_ok_and(|d| d == data)
+            {
                 return false;
             }
         }
@@ -536,6 +614,8 @@ impl SpiStore {
             url: url.to_string(),
             file,
             ensemble,
+            label: label.map(str::to_string),
+            eid,
         });
         self.index_changed();
         if source == "SPI" {
@@ -659,14 +739,40 @@ impl SpiStore {
                 resolved.push((i, *sid, *ecc, *ens, l.clone(), data.clone()));
             }
         }
-        for (_, sid, ecc, ens, l, data) in resolved.iter() {
+        // (a station's logo with its label on this multiplex: an SId given to two
+        // stations, KITE101! and MÖWE JAZZ, shows each its own)
+        let ens_eid = ens.eid;
+        let labels: Vec<Option<String>> = resolved
+            .iter()
+            .map(
+                |(_, sid, _, is_ens, ..)| {
+                    if *is_ens {
+                        None
+                    } else {
+                        ens.services.get(sid).and_then(|s| s.label.as_ref()).map(|l| l.text.clone())
+                    }
+                },
+            )
+            .collect();
+        for ((_, sid, ecc, ens, l, data), label) in resolved.iter().zip(&labels) {
             let issues = logo_issues(l, data);
             if let Some(h) = self.health.get_mut(&ueid) {
                 for i in issues {
                     h.logos.note(i);
                 }
             }
-            changed |= self.put_logo(*sid, *ecc, *ens, l.width, l.height, data, "SPI", &l.url);
+            changed |= self.put_logo(
+                *sid,
+                *ecc,
+                *ens,
+                l.width,
+                l.height,
+                data,
+                "SPI",
+                &l.url,
+                label.as_deref(),
+                if *ens { None } else { ens_eid },
+            );
         }
         let done: Vec<usize> = resolved.iter().map(|r| r.0).collect();
         let mut i = 0;
@@ -914,11 +1020,17 @@ impl SpiStore {
     /// Largest logo of a service (file name, mime) for link previews and the
     /// car's lists: a square one first, else another (Polskie Radio sends only
     /// 100x70 ones, which left its stations without a logo in the car).
-    pub fn best_logo(&self, sid: u32, ecc: u8) -> Option<(String, String)> {
-        self.index
+    /// `label`, `eid`: the station's and its multiplex's, for an SId given to
+    /// two stations (`conflict`, see for_station).
+    pub fn best_logo(&self, sid: u32, ecc: u8, label: Option<&str>, eid: Option<u16>, conflict: bool) -> Option<(String, String)> {
+        let list: Vec<&LogoVariant> = self
+            .index
             .logos
             .iter()
             .filter(|v| v.sid == sid && !v.ensemble && (v.ecc == ecc || v.ecc == 0 || ecc == 0) && is_picture_mime(&v.mime))
+            .collect();
+        for_station(list, label, eid, conflict)
+            .into_iter()
             .max_by_key(|v| (v.width == v.height, v.width.min(600), v.source == "SPI"))
             .map(|v| (v.file.clone(), v.mime.clone()))
     }
@@ -1080,7 +1192,7 @@ mod tests {
         assert!(s.add_logo(0xC225, 0xE1, 128, 128, &station, "SPI", "/5live128.png"));
         assert!(s.add_ensemble_logo(0xC225, 0xE1, 128, 128, &mux, "/mux128.png"));
         assert_eq!(s.index.logos.len(), 2);
-        assert_eq!(std::fs::read(s.file_path(&s.best_logo(0xC225, 0xE1).unwrap().0)).unwrap(), station);
+        assert_eq!(std::fs::read(s.file_path(&s.best_logo(0xC225, 0xE1, None, None, false).unwrap().0)).unwrap(), station);
         assert_eq!(s.spi_logos(0xE1, 0xC225).len(), 1);
         assert_eq!(std::fs::read(s.logo_path(s.ensemble_logos(0xE1, 0xC225)[0])).unwrap(), mux);
         let list = s.list_json(&[0xC225].into_iter().collect());
@@ -1098,11 +1210,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = SpiStore::load(&dir);
         assert!(s.add_logo(0x4321, 0xE1, 100, 70, &png(100, 70, 8, 2, 0), "SPI", "wide"));
-        let wide = s.best_logo(0x4321, 0xE1).expect("the wide one when there is no square one").0;
+        let wide = s.best_logo(0x4321, 0xE1, None, None, false).expect("the wide one when there is no square one").0;
         assert!(wide.contains("100x70"), "{wide}");
         // a square one comes first
         assert!(s.add_logo(0x4321, 0xE1, 32, 32, &png(32, 32, 8, 2, 0), "SPI", "square"));
-        assert!(s.best_logo(0x4321, 0xE1).unwrap().0.contains("32x32"));
+        assert!(s.best_logo(0x4321, 0xE1, None, None, false).unwrap().0.contains("32x32"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_sid_given_to_two_stations_each_gets_its_own_logo() {
+        let dir = std::env::temp_dir().join(format!("magicdab-spi-label-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = SpiStore::load(&dir);
+        // (KITE101! and MÖWE JAZZ: both C5A7 with ECC E1)
+        let (mux_a, mux_b, mux_c) = (Some(0xC7A1), Some(0xC7B2), Some(0xC7C3));
+        assert!(s.add_radiodns_logo(
+            0xC5A7,
+            0xE1,
+            Some("KITE101!"),
+            mux_a,
+            128,
+            128,
+            &png(128, 128, 8, 2, 0),
+            "http://logos.example.org/kite101"
+        ));
+        // no conflict known: every logo of the SId, whatever the name (SPI may
+        // call "XR24" "Example Radio 24")
+        assert!(s.best_logo(0xC5A7, 0xE1, Some("MÖWE JAZZ"), mux_b, false).is_some());
+        // a conflict: the multiplex's own, else the name nearest the label
+        assert!(s.best_logo(0xC5A7, 0xE1, Some("KITE101!"), mux_a, true).is_some());
+        assert!(s.best_logo(0xC5A7, 0xE1, Some("Kite 101"), mux_c, true).is_some());
+        assert!(s.best_logo(0xC5A7, 0xE1, Some("MÖWE JAZZ"), mux_b, true).is_none());
+        assert!(s.best_logo(0xC5A7, 0xE1, None, None, true).is_none());
+        // MÖWE JAZZ's own logo of the same size: both kept, each to its station
+        assert!(s.add_radiodns_logo(
+            0xC5A7,
+            0xE1,
+            Some("MÖWE JAZZ"),
+            mux_b,
+            128,
+            128,
+            &png(128, 128, 8, 2, 1),
+            "http://logos.example.org/moewe"
+        ));
+        let of = |s: &SpiStore, label, eid| s.best_logo(0xC5A7, 0xE1, Some(label), eid, true).map(|l| l.0);
+        assert_ne!(of(&s, "MÖWE JAZZ", mux_b), of(&s, "KITE101!", mux_a));
+        assert_eq!(of(&s, "MÖWE JAZZ", mux_c), of(&s, "MÖWE JAZZ", mux_b));
+        // (kept over a restart)
+        s.save();
+        let s = SpiStore::load(&dir);
+        assert!(of(&s, "MÖWE JAZZ", mux_b).is_some_and(|f| f.ends_with("-c7b2.png")), "{:?}", of(&s, "MÖWE JAZZ", mux_b));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1126,7 +1284,7 @@ mod tests {
         assert_eq!(sniff_mime(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), "application/octet-stream");
         assert!(add(&mut s, &png(128, 128, 8, 2, 0)));
         assert_eq!(s.index.logos[0].mime, "image/png");
-        assert_eq!(s.best_logo(0x4321, 0xE1).map(|l| l.1).as_deref(), Some("image/png"));
+        assert_eq!(s.best_logo(0x4321, 0xE1, None, None, false).map(|l| l.1).as_deref(), Some("image/png"));
         // an index of a version that kept the type the broadcaster named
         s.index.logos.push(LogoVariant {
             id: "e14321-128x128-spi".into(),

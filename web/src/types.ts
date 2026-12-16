@@ -688,6 +688,10 @@ export interface LogoVariant {
   url: string
   /** A multiplex's own logo (listed under "ens:" and its EId), not a station's. */
   ensemble?: boolean
+  /** The station it is of (RadioDNS: fetched for; SPI: its label on the multiplex that sent it) and that
+   * multiplex: used only where one SId is given to two stations (util.ts forStation). */
+  label?: string
+  eid?: number
 }
 
 export interface ServiceText {

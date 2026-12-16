@@ -14,8 +14,13 @@ pub struct Request {
     pub eid: u16,
     pub scids: u8,
     /// Other ensembles the service was received on: broadcasters often register
-    /// only some of them, the information is the same.
+    /// only some of them, the information is the same. Only those where it has
+    /// the same name: two stations with one SId and ECC (KITE101! and
+    /// MÖWE JAZZ, both C5A7 on two multiplexes) are not one station.
     pub other_eids: Vec<u16>,
+    /// The service's label: its logos are kept with it (a station of the same
+    /// SId elsewhere does not show them).
+    pub label: String,
     /// Stations received here: of the further services of a document only
     /// these are fetched (a large broadcaster's lists about a thousand).
     pub known: std::sync::Arc<std::collections::HashSet<u32>>,
@@ -47,6 +52,13 @@ pub struct SiDocument {
 pub struct LogoResult {
     pub sid: u32,
     pub ecc: u8,
+    /// The station the logo is of (its label here, or its name in the SI
+    /// document): where two stations share the SId, spi.rs gives it to the
+    /// one of that name.
+    pub label: Option<String>,
+    /// The ensemble the station was received on when its logo was asked for
+    /// (none for the further services of a document).
+    pub eid: Option<u16>,
     pub width: u16,
     pub height: u16,
     pub url: String,
@@ -280,6 +292,88 @@ fn logos_where(xml: &str, matches: impl Fn(&str) -> bool) -> Vec<(String, u16, u
     result
 }
 
+/// The name of every service with a DAB bearer in an SI document (its
+/// medium name, else the short or long one), by (ECC, SId).
+fn service_names(xml: &str) -> std::collections::HashMap<(u8, u32), String> {
+    let mut out = std::collections::HashMap::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<service>").or_else(|| rest.find("<service ")) {
+        let block = &rest[start..];
+        let end = block.find("</service>").map_or(block.len(), |e| e + 10);
+        let (b, after) = block.split_at(end);
+        let text = |tag: &str| {
+            let open = b.find(&format!("<{tag}"))?;
+            let from = open + b[open..].find('>')? + 1;
+            let to = from + b[from..].find(&format!("</{tag}>"))?;
+            // (a name, not a document: 64 characters at most)
+            Some(unescape(b[from..to].trim()).chars().take(64).collect::<String>()).filter(|s| !s.is_empty())
+        };
+        if let Some(name) = text("mediumName").or_else(|| text("shortName")).or_else(|| text("longName")) {
+            let mut at = b;
+            while let Some(i) = at.find("id=\"dab:") {
+                let id = &at[i + 4..];
+                let id = &id[..id.find('"').unwrap_or(0)];
+                let parts: Vec<&str> = id.trim_start_matches("dab:").split('.').collect();
+                if parts.len() == 4 && parts[0].len() == 3 && parts[3] == "0" {
+                    if let (Some(Ok(ecc)), Ok(sid)) =
+                        (parts[0].get(1..).map(|x| u8::from_str_radix(x, 16)), u32::from_str_radix(parts[2], 16))
+                    {
+                        out.entry((ecc, sid)).or_insert_with(|| name.clone());
+                    }
+                }
+                // (past `id="dab:`, 8 bytes of ASCII: always a character boundary)
+                at = &at[i + 8..];
+            }
+        }
+        rest = after;
+    }
+    out
+}
+
+/// A station name for comparing: its letters and digits, small.
+pub fn name_key(s: &str) -> String {
+    // (64 at most: the pairs compared are quadratic in it)
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).take(64).collect()
+}
+
+/// How alike two station names are, 0..1: one within the other 1 ("KITE101!" and
+/// "Kite 101", "Kite" and "Kite North"), else the share of letter pairs they
+/// have in common ("R.KESTREL" and "Radio Kestrel" 0.67; "Radio OXBOW" and
+/// "Lotus Café Radio" 0.36, by "radio" alone; "KITE101!" and "MÖWE JAZZ" 0).
+/// As similar() of the web (util.ts) and of the map.
+pub fn similar(a: &str, b: &str) -> f64 {
+    let (a, b) = (name_key(a), name_key(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    if a.contains(&b) || b.contains(&a) {
+        return 1.0;
+    }
+    let pairs = |s: &str| -> Vec<(char, char)> {
+        let c: Vec<char> = s.chars().collect();
+        c.windows(2).map(|w| (w[0], w[1])).collect()
+    };
+    let (x, mut y) = (pairs(&a), pairs(&b));
+    let total = x.len() + y.len();
+    let mut common = 0;
+    for p in &x {
+        if let Some(i) = y.iter().position(|q| q == p) {
+            y.swap_remove(i);
+            common += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        2.0 * common as f64 / total as f64
+    }
+}
+
+/// Two station names that are one station: at least half alike.
+pub fn same_station(a: &str, b: &str) -> bool {
+    similar(a, b) >= 0.5
+}
+
 /// Logos of every service with a DAB bearer (GCC form) in an SI document:
 /// (ECC, SId, url, width, height, mime).
 fn all_dab_logos(xml: &str) -> Vec<(u8, u32, String, u16, u16, Option<String>)> {
@@ -305,7 +399,9 @@ fn all_dab_logos(xml: &str) -> Vec<(u8, u32, String, u16, u16, Option<String>)> 
                 // component (scids 1, 2...) is not the station itself
                 let parts: Vec<&str> = id.strip_prefix("dab:").unwrap_or("").split('.').collect();
                 if parts.len() == 4 && parts[0].len() == 3 && parts[3] == "0" {
-                    if let (Ok(ecc), Ok(sid)) = (u8::from_str_radix(&parts[0][1..], 16), u32::from_str_radix(parts[2], 16)) {
+                    if let (Some(Ok(ecc)), Ok(sid)) =
+                        (parts[0].get(1..).map(|x| u8::from_str_radix(x, 16)), u32::from_str_radix(parts[2], 16))
+                    {
                         if !ids.contains(&(ecc, sid)) {
                             ids.push((ecc, sid));
                         }
@@ -473,7 +569,16 @@ impl Spi<'_> {
             let full = if url.starts_with("http") { url.clone() } else { format!("{base}/{}", url.trim_start_matches('/')) };
             std::thread::sleep(LOGO_PACE);
             if let Some(data) = http_get(&full) {
-                out.push(LogoResult { sid: req.sid, ecc: req.ecc, width: w, height: h, url: full, data });
+                out.push(LogoResult {
+                    sid: req.sid,
+                    ecc: req.ecc,
+                    label: Some(req.label.clone()).filter(|l| !l.is_empty()),
+                    eid: Some(req.eid),
+                    width: w,
+                    height: h,
+                    url: full,
+                    data,
+                });
             }
         }
         // the logos of all other services of the document too, so that the SPI view
@@ -489,6 +594,7 @@ impl Spi<'_> {
         };
         if first {
             let mut fetched = 0;
+            let names = service_names(&xml);
             for (ecc, sid, url, w, h, _) in all_dab_logos(&xml) {
                 if (sid == req.sid && ecc == req.ecc) || !req.known.contains(&sid) {
                     continue;
@@ -497,7 +603,16 @@ impl Spi<'_> {
                 std::thread::sleep(LOGO_PACE);
                 if let Some(data) = http_get(&full) {
                     fetched += 1;
-                    out.push(LogoResult { sid, ecc, width: w, height: h, url: full, data });
+                    out.push(LogoResult {
+                        sid,
+                        ecc,
+                        label: names.get(&(ecc, sid)).cloned(),
+                        eid: None,
+                        width: w,
+                        height: h,
+                        url: full,
+                        data,
+                    });
                 }
             }
             log::info!("RadioDNS: {fetched} logo(s) of further services from {base}");
@@ -639,6 +754,38 @@ mod tests {
         let all = all_dab_logos(xml);
         assert_eq!(all.iter().map(|l| (l.1, l.2.as_str())).collect::<Vec<_>>(), vec![(0x5d27, "main.png")]);
     }
+    #[test]
+    fn one_sid_given_to_two_stations_is_not_one_station() {
+        assert!(same_station("KITE101!", "Kite 101"));
+        assert!(same_station("Kite", "Kite North"));
+        assert!(same_station("R.KESTREL", "Radio Kestrel"));
+        assert!(!same_station("KITE101!", "MÖWE JAZZ"));
+        assert!(!same_station("Radio OXBOW", "Lotus Café Radio"));
+        assert!(!same_station("", "x"));
+        let xml = r#"<serviceInformation><services>
+<service><mediumName xml:lang="en">KITE 101!</mediumName><bearer id="dab:ce1.c7a1.c5a7.0" cost="20"/></service>
+<service><shortName>Other</shortName><bearer id="dab:ce1.c7a1.c5a8.0"/><bearer id="dab:ce1.c7a1.c5a8.1"/></service>
+</services></serviceInformation>"#;
+        let names = service_names(xml);
+        assert_eq!(names.get(&(0xE1, 0xC5A7)).map(String::as_str), Some("KITE 101!"));
+        assert_eq!(names.get(&(0xE1, 0xC5A8)).map(String::as_str), Some("Other"));
+        assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn bearers_that_are_not_ascii_do_not_stop_the_thread() {
+        for xml in [
+            r#"<service><shortName>x</shortName><bearer id="dab:é"/></service>"#,
+            r#"<service><shortName>x</shortName><bearer id="dab:€.1.c5a7.0"/></service>"#,
+            r#"<service><bearer id="dab:€.1.c5a7.0"/><multimedia url="http://x/a.png" width="32" height="32"/></service>"#,
+        ] {
+            let _ = service_names(xml);
+            let _ = all_dab_logos(xml);
+        }
+        let long = format!("<service><mediumName>{}</mediumName><bearer id=\"dab:ce1.c7a1.c5a7.0\"/></service>", "x".repeat(5000));
+        assert_eq!(service_names(&long).get(&(0xE1, 0xC5A7)).map(|n| n.len()), Some(64));
+    }
+
     #[test]
     fn only_addresses_in_the_internet_are_fetched() {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();

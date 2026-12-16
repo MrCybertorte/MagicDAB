@@ -7,7 +7,7 @@
 import { useStore } from '../store'
 import { pickLogo } from '../components/logo'
 import { requestLogo } from '../ws'
-import { dlsKey, playingService } from '../util'
+import { dlsKey, forStation, playingService, sidConflicts } from '../util'
 import { FM_SID } from '../actions'
 import { androidApp, dataUrl, toHost } from '../desktop'
 
@@ -132,7 +132,10 @@ function updateMetadata() {
   // now (often the cover of what plays), else its largest logo
   const slide = [data?.slide, s.useRadioDns ? data?.visSlide : undefined].find((x) => x && /^image\/(jpeg|png)$/.test(x.mime))
   const all = s.logos[svc.sid.toString(16).toUpperCase()]
-  const variants = (s.useRadioDns ? all : all?.filter((v) => v.source !== 'RadioDNS'))?.filter((v) => v.mime !== 'image/svg+xml')
+  const ecc = svc.ecc ?? s.ensemble.ecc
+  const conflict = !!ecc && sidConflicts(s.serviceList).has(`${ecc}:${svc.sid}`)
+  const usable = (s.useRadioDns ? all : all?.filter((v) => v.source !== 'RadioDNS'))?.filter((v) => v.mime !== 'image/svg+xml')
+  const variants = usable && forStation(usable, svc.label, s.ensemble.eid ?? undefined, conflict)
   const logo = pickLogo(variants, 300)
   const url = logo ? s.logoUrls[logo.id] : undefined
   if (logo && !url) requestLogo(logo.id)
