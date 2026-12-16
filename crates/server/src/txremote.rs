@@ -7,6 +7,8 @@
 //! installation that misuses it); no position. The answers stay on the disk
 //! (data/txdb-remote.json): a code is asked again after 7 days, one the map
 //! does not know after a day, and without the internet those of before serve.
+//! The sources (asked daily) carry a version of the map's answers: when it
+//! changes, every code heard is asked again at once instead of in 7 days.
 
 use crate::servicelist::now;
 use crate::txdb::Transmitter;
@@ -90,6 +92,8 @@ struct Cache {
     codes: BTreeMap<String, Entry>,
     sources: Vec<Source>,
     sources_at: i64,
+    /// The version of the map's answers at the last asking of the sources (empty: not known).
+    map_version: String,
 }
 
 #[derive(Default)]
@@ -124,15 +128,33 @@ fn file(dir: &Path) -> PathBuf {
     dir.join("txdb-remote.json")
 }
 
-/// A cache of an older answer shape: every code is asked anew, its transmitters shown until then.
+/// Every code is asked anew when next heard, its transmitters shown until then.
+fn mark_stale(cache: &mut Cache, t: i64) {
+    for e in cache.codes.values_mut() {
+        e.at = e.at.min(t - FRESH);
+    }
+}
+
+/// A cache of an older answer shape: every code is asked anew.
 fn stale_if_old(cache: &mut Cache, t: i64) {
     if cache.version >= CACHE_VERSION {
         return;
     }
-    for e in cache.codes.values_mut() {
-        e.at = e.at.min(t - FRESH);
-    }
+    mark_stale(cache, t);
     cache.version = CACHE_VERSION;
+}
+
+/// The version of the map's answers from its sources: another one than before means the
+/// map's transmitters changed, so every code is asked anew (true). A map without versions
+/// (None) changes nothing; the first version known is only kept.
+fn take_map_version(cache: &mut Cache, version: Option<String>, t: i64) -> bool {
+    let Some(v) = version.filter(|v| !v.is_empty()) else { return false };
+    let changed = !cache.map_version.is_empty() && cache.map_version != v;
+    if changed {
+        mark_stale(cache, t);
+    }
+    cache.map_version = v;
+    changed
 }
 
 fn fresh(e: &Entry, t: i64) -> bool {
@@ -293,13 +315,17 @@ impl Worker {
         let mut failed = None;
         if sources_due {
             match get_sources(&map) {
-                Ok(s) => {
+                Ok((s, version)) => {
+                    let t = now();
                     let mut g = self.shared.lock();
                     let new = g.cache.sources != s;
                     g.changed |= new;
                     g.sources_changed |= new;
                     g.cache.sources = s;
-                    g.cache.sources_at = now();
+                    g.cache.sources_at = t;
+                    if take_map_version(&mut g.cache, version, t) {
+                        log::info!("MagicDAB list: the map's transmitters changed, the codes heard are asked again");
+                    }
                 }
                 Err(e) => failed = Some(e),
             }
@@ -378,7 +404,8 @@ fn read(mut resp: ureq::http::Response<ureq::Body>) -> Result<Value, String> {
     serde_json::from_slice(&data).map_err(|e| e.to_string())
 }
 
-fn get_sources(map: &str) -> Result<Vec<Source>, String> {
+/// The sources and the version of the map's answers (None from a map without it).
+fn get_sources(map: &str) -> Result<(Vec<Source>, Option<String>), String> {
     let resp = ureq::get(&format!("{map}/api/v1/txdb/sources"))
         .header("User-Agent", agent().as_str())
         .header("Accept", "application/json")
@@ -389,7 +416,9 @@ fn get_sources(map: &str) -> Result<Vec<Source>, String> {
         .build()
         .call()
         .map_err(|e| e.to_string())?;
-    parse_sources(&read(resp)?).ok_or_else(|| "no sources in the answer".into())
+    let v = read(resp)?;
+    let sources = parse_sources(&v).ok_or("no sources in the answer")?;
+    Ok((sources, v["version"].as_str().map(str::to_string)))
 }
 
 fn parse_sources(v: &Value) -> Option<Vec<Source>> {
@@ -539,5 +568,29 @@ mod tests {
         c.codes.get_mut("E2|5D27|4|1").unwrap().at = t - 3600;
         stale_if_old(&mut c, t);
         assert!(fresh(&c.codes["E2|5D27|4|1"], t));
+    }
+
+    #[test]
+    fn a_new_version_of_the_map_asks_every_code_again() {
+        let t = now();
+        let k = "E2|3C9A|8|5";
+        let mut c = Cache::default();
+        c.codes.insert(k.into(), Entry { at: t - 3600, txs: vec![RemoteTx::default()] });
+        // (a map without versions, then the first version known: nothing asked again)
+        assert!(!take_map_version(&mut c, None, t));
+        assert!(!take_map_version(&mut c, Some(String::new()), t));
+        assert!(!take_map_version(&mut c, Some("aaaa".into()), t));
+        assert!(fresh(&c.codes[k], t));
+        // (the same version again: still fresh)
+        assert!(!take_map_version(&mut c, Some("aaaa".into()), t));
+        assert!(fresh(&c.codes[k], t));
+        // (another version: asked again, the transmitters kept until then)
+        assert!(take_map_version(&mut c, Some("bbbb".into()), t));
+        assert!(!fresh(&c.codes[k], t));
+        assert_eq!(c.codes[k].txs.len(), 1);
+        assert_eq!(c.map_version, "bbbb");
+        // (a map that drops the field later keeps what it had)
+        assert!(!take_map_version(&mut c, None, t));
+        assert_eq!(c.map_version, "bbbb");
     }
 }
