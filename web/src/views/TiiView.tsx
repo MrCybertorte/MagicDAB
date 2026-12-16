@@ -50,7 +50,18 @@ interface Row {
   power: number | null
   altitude: number | null
   height: number | null
+  /** the antenna's polarization as the list gives it (v, h, m) */
+  polarization: string | null
   detected: boolean
+}
+
+/** v, h, m (the lists: RadioPolska lower case, the CSV upper) in words; anything else as given */
+function polarizationName(p: string, t: (k: string) => string) {
+  const k = p.trim().toLowerCase()
+  if (k === 'v') return t('pol_v')
+  if (k === 'h') return t('pol_h')
+  if (k === 'm' || k === 'vh' || k === 'hv') return t('pol_m')
+  return p.toUpperCase()
 }
 
 function TiiPlot({ pairs }: { pairs: number[] }) {
@@ -132,6 +143,7 @@ export default function TiiView() {
         power: c.tx?.powerKw ?? null,
         altitude: c.tx?.altitude ?? null,
         height: c.tx?.height ?? null,
+        polarization: c.tx?.polarization?.trim() || null,
         detected: detected.has(c.code),
       })
     }
@@ -448,6 +460,11 @@ export default function TiiView() {
               {sel.power !== null && (
                 <div>
                   ERP: <b>{kw(sel.power)} kW</b>
+                </div>
+              )}
+              {sel.polarization && (
+                <div>
+                  {t('polarization')}: <b>{polarizationName(sel.polarization, t)}</b>
                 </div>
               )}
               {sel.altitude !== null && (
