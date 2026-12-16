@@ -325,6 +325,10 @@ pub struct Radio {
     server_map: crate::servermap::ServerMap,
     /// Where the station followed is, by the server map (followhints.rs).
     follow_hints: crate::followhints::Hints,
+    /// The MagicDAB list of transmitters, asked of the server map (txremote.rs).
+    txremote: crate::txremote::Remote,
+    /// When the codes of the station list were last given to it.
+    txremote_list_at: Instant,
     /// DLS "clear display" commands waiting to see whether a new text follows.
     pending_clears: HashMap<ServiceKey, Instant>,
     listen_port: u16,
@@ -639,8 +643,13 @@ impl Radio {
         let data_dir_for_tunnel = data_dir.clone();
         let server_map = crate::servermap::ServerMap::start(settings.server_map.entry.clone(), crate::servermap::Identity::load(&data_dir));
         let clip_times = crate::clips::ClipTimes::load(&data_dir);
-        let txdb = TxDb::load(&data_dir);
+        let mut txdb = TxDb::load(&data_dir);
         let follow_hints = crate::followhints::Hints::start(&data_dir);
+        let txremote = crate::txremote::Remote::start(&data_dir);
+        txdb.prefer_remote = settings.txdb.prefer == crate::config::TxdbPrefer::Magicdab;
+        if settings.txdb.magicdab {
+            txdb.set_remote(txremote.transmitters());
+        }
         let gain_seek = GainSeeker::load(&data_dir.join("gains.json"));
         let dx_hidden = crate::dxhidden::DxHidden::load(&data_dir);
         let dx_results = scan::load_dx_results(&data_dir);
@@ -722,6 +731,9 @@ impl Radio {
             tunnel: crate::tunnel::Tunnel::new(&data_dir_for_tunnel),
             server_map,
             follow_hints,
+            txremote,
+            // (Windows counts an Instant from boot: an hour back may not exist yet)
+            txremote_list_at: Instant::now().checked_sub(Duration::from_secs(3600)).unwrap_or_else(Instant::now),
             pending_clears: HashMap::new(),
             listen_port,
             last_tunnel_status: String::new(),
@@ -1548,6 +1560,7 @@ impl Radio {
             self.last_public = Instant::now();
             self.update_public();
         }
+        self.txremote_tick();
         let ts = self.tunnel.status();
         let key = format!("{}|{}", ts.state, ts.message);
         if key != self.last_tunnel_status {

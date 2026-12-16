@@ -49,6 +49,7 @@ mod spi;
 mod sysstats;
 mod tunnel;
 mod txdb;
+mod txremote;
 mod update;
 mod view;
 mod ws;

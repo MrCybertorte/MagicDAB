@@ -25,7 +25,8 @@ export interface Hello {
   fixedChannel?: string | null
   location: { lat: number; lon: number } | null
   channels: ChannelInfo[]
-  txdb: { count: number; updated: number | null }
+  /** the transmitter base: the admin's CSV, the codes the MagicDAB list names, its sources (attribution) */
+  txdb: { count: number; updated: number | null; remote?: number; sources?: TxSource[] }
   opusBitrate: number
   /** a tuning password exists (trusted listeners tune while the tuner is locked) */
   tunePassword?: boolean
@@ -612,6 +613,20 @@ export interface Transmitter {
   polarization: string
   frequency: number
   powerKw: number
+  /** a source of the MagicDAB list (attribution); none: the admin's CSV */
+  src?: string
+  /** the site's page at its source (RadioPolska) */
+  url?: string
+}
+
+/** A source of the MagicDAB list's data, as its attribution is shown. */
+export interface TxSource {
+  id: string
+  name: string
+  licence: string
+  licenceUrl: string
+  url: string
+  attribution: string
 }
 
 export interface TiiCode {
@@ -647,7 +662,8 @@ export interface FollowState {
 
 export interface TiiState {
   codes: TiiCode[]
-  known: { code: string; location: string; lat: number; lon: number; power: number; frequency: number }[]
+  /** the multiplex's transmitters of the lists (code null: a site the CSV has without a TII code) */
+  known: { code: string | null; location: string; lat: number; lon: number; power: number; frequency: number; src?: string | null; url?: string | null }[]
   eid: string
   frequency: number
 }

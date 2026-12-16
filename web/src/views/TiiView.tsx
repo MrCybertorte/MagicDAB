@@ -3,7 +3,7 @@ import L from 'leaflet'
 import { Eye, X } from 'lucide-react'
 import { useStore } from '../store'
 import { useT } from '../i18n'
-import { ViewHeader, esc } from '../components/common'
+import { ViewHeader, esc, safeUrl } from '../components/common'
 import { kw, mhz } from '../util'
 import type { TiiCode } from '../types'
 
@@ -43,6 +43,8 @@ interface Row {
   distance: number | null
   azimuth: number | null
   location: string
+  /** the site's page at its source (RadioPolska), opened in a new tab */
+  url: string | null
   lat: number | null
   lon: number | null
   power: number | null
@@ -124,6 +126,7 @@ export default function TiiView() {
         distance: c.distance,
         azimuth: c.azimuth,
         location: c.tx?.location ?? '',
+        url: safeUrl(c.tx?.url) ?? null,
         lat: c.tx?.lat ?? null,
         lon: c.tx?.lon ?? null,
         power: c.tx?.powerKw ?? null,
@@ -158,6 +161,29 @@ export default function TiiView() {
   // the panel's height for the map controls: on a phone the panel spans the
   // map's width and the zoom and layer buttons go below it
   useEffect(() => trackHeight(tableDiv.current, viewDiv.current, '--tii-table-h'), [])
+
+  // the sources of the transmitters shown (the MagicDAB list): their attribution
+  // in the map's corner, next to the map tiles'
+  const txSources = useStore((st) => st.hello?.txdb.sources)
+  // (a line of its own above the map tiles' one: the sources of the transmitters)
+  const txAttr = useRef<L.Control | null>(null)
+  useEffect(() => {
+    const m = map.current
+    if (!m) return
+    const ids = new Set<string>()
+    for (const c of tii?.codes ?? []) if (c.tx?.src) ids.add(c.tx.src)
+    for (const k of tii?.known ?? []) if (k.src) ids.add(k.src)
+    const link = (url: string, text: string) => (safeUrl(url) ? `<a href="${esc(safeUrl(url)!)}" target="_blank" rel="noreferrer">${esc(text)}</a>` : esc(text))
+    const texts = [...ids]
+      .map((id) => txSources?.find((x) => x.id === id))
+      .filter((x) => !!x)
+      .map((x) => `© ${link(x!.url, x!.name || x!.id)}${x!.licence ? `, ${link(x!.licenceUrl, x!.licence)}` : ''}`)
+    const box = txAttr.current?.getContainer()
+    if (!box) return
+    box.innerHTML = texts.join(', ')
+    // (empty: no line at all)
+    box.classList.toggle('tii-attr-empty', !texts.length)
+  }, [tii, txSources])
 
   // map setup
   useEffect(() => {
@@ -216,11 +242,24 @@ export default function TiiView() {
     map.current = m
     setTimeout(() => m.invalidateSize(), 50)
     // the boxes at the bottom stay above the attribution (two lines on a phone)
-    const untrack = trackHeight(m.attributionControl.getContainer() ?? null, viewDiv.current, '--tii-attr-h')
+    // the transmitters' sources on a line above the tiles' attribution (bottom corners
+    // stack the later control on top)
+    // (a control of its own: a second L.control.attribution takes every layer's
+    // attribution too, and the tiles' OpenStreetMap credit showed twice)
+    const TxAttribution = L.Control.extend({
+      onAdd: () => {
+        const box = L.DomUtil.create('div', 'leaflet-control-attribution tii-attr-empty')
+        L.DomEvent.disableClickPropagation(box)
+        return box
+      },
+    })
+    txAttr.current = new TxAttribution({ position: 'bottomright' }).addTo(m)
+    const untrack = trackHeight(m.attributionControl.getContainer()?.parentElement ?? null, viewDiv.current, '--tii-attr-h')
     return () => {
       untrack?.()
       m.remove()
       map.current = null
+      txAttr.current = null
     }
   }, [hello?.location])
 
@@ -240,9 +279,9 @@ export default function TiiView() {
     }
     // known but not detected transmitters of this ensemble: white dots, a dark rim
     for (const k of tii?.known ?? []) {
-      if (rows.some((r) => r.code === k.code)) continue
+      if (k.code && rows.some((r) => r.code === k.code)) continue
       L.circleMarker([k.lat, k.lon], { radius: 5, color: '#4a4f57', weight: 2, fillColor: '#ffffff', fillOpacity: 0.95 })
-        .bindTooltip(esc(`${k.code} ${k.location}`))
+        .bindTooltip(esc(k.code ? `${k.code} ${k.location}` : `${k.location} (${t('tii_no_code')})`))
         .addTo(off)
     }
     // lines from the receiver to the transmitters heard, in the colour of their level
@@ -364,7 +403,15 @@ export default function TiiView() {
                     </td>
                     <td>{r.distance !== null ? `${r.distance.toFixed(1)} km` : ''}</td>
                     <td>{r.azimuth !== null ? `${r.azimuth.toFixed(0)}°` : ''}</td>
-                    <td>{r.location}</td>
+                    <td>
+                      {r.url ? (
+                        <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+                          {r.location}
+                        </a>
+                      ) : (
+                        r.location
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -390,7 +437,13 @@ export default function TiiView() {
           {sel && (
             <div style={{ borderTop: '1px solid var(--divider-soft)', marginTop: 6, paddingTop: 6 }}>
               <div>
-                <b>{sel.location || sel.code}</b>
+                {sel.url ? (
+                  <a href={sel.url} target="_blank" rel="noreferrer">
+                    <b>{sel.location || sel.code}</b>
+                  </a>
+                ) : (
+                  <b>{sel.location || sel.code}</b>
+                )}
               </div>
               {sel.power !== null && (
                 <div>

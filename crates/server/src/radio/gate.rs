@@ -80,7 +80,7 @@ impl Radio {
             "tunerLocked": true,
             "location": null,
             "channels": [],
-            "txdb": {"count": 0, "updated": null},
+            "txdb": {"count": 0, "updated": null, "remote": 0, "sources": []},
             "opusBitrate": 0,
         })
     }

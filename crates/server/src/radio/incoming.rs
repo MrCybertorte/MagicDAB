@@ -455,6 +455,23 @@ impl Radio {
                     _ => {}
                 }
             }
+            "txdbClear" => {
+                if !self.hub.is_admin(client) {
+                    self.notice(client, "warning", "admin_required");
+                    return;
+                }
+                // the admin's CSV deleted (the MagicDAB list stays)
+                let _ = std::fs::remove_file(TxDb::file(&self.data_dir));
+                self.txdb.clear_csv();
+                log::info!("transmitter database (CSV) deleted by client {client} ({})", self.client_ip(client));
+                self.notice(client, "info", "txdb_cleared");
+                self.refresh_tii();
+                self.broadcast_tii();
+                for id in self.hub.ids() {
+                    let h = self.hello_json(id);
+                    self.hub.send(id, text(&h));
+                }
+            }
             "txdb" | "txdbPart" => {
                 if !self.hub.is_admin(client) {
                     self.notice(client, "warning", "admin_required");

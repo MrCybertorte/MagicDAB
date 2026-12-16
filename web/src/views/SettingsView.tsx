@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Languages } from 'lucide-react'
+import { Languages, Trash2 } from 'lucide-react'
 import { androidApp, closePrefs, desktop, desktopServerMode, installApk, toHost } from '../desktop'
 import { ApkProgress, useApkBusy } from '../components/ApkProgress'
 import { useStore, save, isLocal } from '../store'
 import type { ServerMapStatus, Lang } from '../store'
 import { useT, LANGUAGES } from '../i18n'
-import { ViewHeader } from '../components/common'
-import { importTxDb, login, logout, saveSettings, setBuffer as applyBuffer, setCodec, setNativeAudio } from '../actions'
+import { ViewHeader, safeUrl } from '../components/common'
+import { clearTxDb, importTxDb, login, logout, saveSettings, setBuffer as applyBuffer, setCodec, setNativeAudio } from '../actions'
 import { send } from '../ws'
 import { defaultBuffer } from '../audio/player'
 import { Card, Choice, Row, SaveBar, Toggle, fieldOk, rule, useDraft, useField } from '../components/SettingsKit'
@@ -1072,6 +1072,10 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
   const hello = useStore((st) => st.hello)
   const [mode, setMode] = useField('tiiMode', s?.tiiMode ?? 'sensitive')
   const [log, setLog] = useField('tiiLog', !!s?.tiiLog)
+  const [txdb, setTxdb] = useField<{ magicdab: boolean; prefer: 'csv' | 'magicdab' }>('txdb', {
+    magicdab: !!s?.txdb?.magicdab,
+    prefer: s?.txdb?.prefer === 'csv' ? 'csv' : 'magicdab',
+  })
   const loc = s?.location ?? hello?.location
   return (
     <>
@@ -1084,8 +1088,11 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
           )}
         </Row>
       </Card>
-      <Card title={t('set_card_txdb')} note={t('set_txdb_hint')}>
-        <Row label={t('transmitters')}>
+      <Card title={t('set_card_txdb')}>
+        <Row label={t('set_txdb_magicdab')} hint={t('set_txdb_magicdab_hint')}>
+          <Toggle checked={txdb.magicdab} disabled={!admin || !s} onChange={(v) => setTxdb({ ...txdb, magicdab: v })} />
+        </Row>
+        <Row label={t('set_txdb_csv')} hint={t('set_txdb_hint')}>
           <div className="set-inline">
             <span className="set-value">
               {hello?.txdb.count ?? 0}
@@ -1106,8 +1113,61 @@ function TiiSettings({ go }: { go: (tab: Tab) => void }) {
                 />
               </label>
             )}
+            {admin && (
+              <button
+                className="icon-btn"
+                disabled={!hello?.txdb.count}
+                title={t('txdb_clear')}
+                aria-label={t('txdb_clear')}
+                onClick={() => confirm(t('txdb_clear_confirm')) && clearTxDb()}
+              >
+                <Trash2 />
+              </button>
+            )}
           </div>
         </Row>
+        {admin && s && (
+          <Row label={t('set_txdb_prefer')} hint={t('set_txdb_prefer_hint')}>
+            <Choice
+              value={txdb.prefer}
+              options={[
+                ['magicdab', t('set_txdb_magicdab')],
+                ['csv', t('set_txdb_csv')],
+              ]}
+              onChange={(v) => setTxdb({ ...txdb, prefer: v })}
+            />
+          </Row>
+        )}
+        {!!hello?.txdb.sources?.length && (
+          <Row label={t('set_txdb_sources')} wide>
+            <ul className="txdb-sources">
+              {hello.txdb.sources.map((src) => (
+                <li key={src.id}>
+                  {safeUrl(src.url) ? (
+                    <a href={safeUrl(src.url)} target="_blank" rel="noreferrer">
+                      {src.name || src.id}
+                    </a>
+                  ) : (
+                    src.name || src.id
+                  )}
+                  {src.licence && (
+                    <>
+                      {', '}
+                      {safeUrl(src.licenceUrl) ? (
+                        <a href={safeUrl(src.licenceUrl)} target="_blank" rel="noreferrer">
+                          {src.licence}
+                        </a>
+                      ) : (
+                        src.licence
+                      )}
+                    </>
+                  )}
+                  {src.attribution && <div className="hint">{src.attribution}</div>}
+                </li>
+              ))}
+            </ul>
+          </Row>
+        )}
       </Card>
       {admin && s && (
         <Card title={t('set_card_tii')}>

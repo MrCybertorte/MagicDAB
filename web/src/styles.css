@@ -7233,3 +7233,11 @@ kbd + kbd {
   font-size: 12px;
 }
 
+
+/* Settings > TII: the sources of the MagicDAB list (attribution) */
+.txdb-sources { margin: 0; padding-left: 1.1em; }
+.txdb-sources li { margin: 2px 0; }
+.txdb-sources .hint { font-size: 0.85em; }
+
+/* TII map: the transmitters' sources on their own line, none without one */
+.leaflet-control-attribution.tii-attr-empty { display: none; }

@@ -172,6 +172,9 @@ pub struct Settings {
     /// off elsewhere and where settings of an older version lack it.
     #[serde(default)]
     pub radiodns_playing_only: bool,
+    /// The transmitter base of TII (Settings > TII): the MagicDAB list
+    /// (txremote.rs) next to the admin's CSV, and which wins.
+    pub txdb: TxdbConfig,
     /// Decode DLS and slideshow of all services in the background.
     pub background_pad: bool,
     /// The more sensitive demodulation (magicdab_dab::ofdm::set_sensitive):
@@ -388,6 +391,35 @@ impl ChannelMap {
     }
 }
 
+/// The transmitter base of TII: the MagicDAB list, asked of the server map for
+/// the codes heard (txremote.rs), next to the admin's CSV (txdb.rs).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TxdbConfig {
+    /// Ask the server map for the transmitters of the TII codes heard. On by
+    /// default on a new installation, off where settings of an older version
+    /// lack it (Store::txdb_as_before).
+    pub magicdab: bool,
+    /// Which list wins where both know a code (the MagicDAB list by default).
+    pub prefer: TxdbPrefer,
+}
+
+impl Default for TxdbConfig {
+    fn default() -> Self {
+        TxdbConfig { magicdab: true, prefer: TxdbPrefer::Magicdab }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TxdbPrefer {
+    /// The admin's CSV.
+    Csv,
+    /// The MagicDAB list (the default: its sources are checked, the CSV is whatever was imported).
+    #[default]
+    Magicdab,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let s = Settings {
@@ -422,6 +454,7 @@ impl Default for Settings {
             internet: true,
             radio_vis: true,
             radiodns_playing_only: false,
+            txdb: TxdbConfig::default(),
             background_pad: true,
             sensitive_demod: false,
             usb_reset: true,
@@ -761,6 +794,7 @@ impl Store {
                     .map(Self::filter_narrow_once)
                     .map(Self::webhook_into_list)
                     .map(|settings| Self::proxies_as_before(settings, &s))
+                    .map(|settings| Self::txdb_as_before(settings, &s))
                     .map(|settings| Self::background_pad_once(settings, too_slow_for_every_station))
                     .unwrap_or_else(|e| {
                         // (kept aside: the next save would overwrite the passwords and
@@ -833,6 +867,17 @@ impl Store {
                 }
             }
             s.background_pad_checked = true;
+        }
+        s
+    }
+
+    /// Settings of a version before the MagicDAB list: it stays off there (the
+    /// admin turns it on in Settings > TII); a new installation (the setup
+    /// still to do, install.sh) has it on.
+    fn txdb_as_before(mut s: Settings, text: &str) -> Settings {
+        let set = serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v.get("txdb").is_some());
+        if !set && !s.setup_pending {
+            s.txdb.magicdab = false;
         }
         s
     }
@@ -1104,6 +1149,25 @@ mod tests {
         // settings of an older version lack the field: RadioDNS as before
         let old: Settings = serde_json::from_str(r#"{"stationName": "Example"}"#).unwrap();
         assert!(!old.radiodns_playing_only);
+    }
+
+    #[test]
+    fn the_magicdab_list_is_on_for_new_installations_only() {
+        assert!(Settings::default().txdb.magicdab);
+        assert_eq!(Settings::default().txdb.prefer, TxdbPrefer::Magicdab);
+        // settings of an older version: off, as before
+        let text = r#"{"stationName": "Example"}"#;
+        let old = Store::txdb_as_before(serde_json::from_str(text).unwrap(), text);
+        assert!(!old.txdb.magicdab);
+        // install.sh's first settings (the setup still to do): on
+        let text = r#"{"setupPending": true, "updateAuto": true, "listenPort": 3222}"#;
+        let new = Store::txdb_as_before(serde_json::from_str(text).unwrap(), text);
+        assert!(new.txdb.magicdab);
+        // the admin's choice stays
+        let text = r#"{"txdb": {"magicdab": true, "prefer": "magicdab"}}"#;
+        let set = Store::txdb_as_before(serde_json::from_str(text).unwrap(), text);
+        assert!(set.txdb.magicdab);
+        assert_eq!(set.txdb.prefer, TxdbPrefer::Magicdab);
     }
 
     #[test]

@@ -290,6 +290,11 @@ export function saveSettings(settings: Record<string, unknown>) {
 }
 
 /** Import a transmitter list; a big one goes in parts, the server takes small messages only. */
+/** The admin's transmitter CSV deleted (the MagicDAB list stays). */
+export function clearTxDb() {
+  send({ type: 'txdbClear' })
+}
+
 export function importTxDb(csv: string) {
   const size = 256 * 1024
   if (csv.length <= size) return send({ type: 'txdb', csv })

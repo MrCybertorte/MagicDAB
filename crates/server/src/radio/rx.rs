@@ -601,12 +601,19 @@ pub(super) fn tii_view(txdb: &TxDb, loc: Option<&config::Location>, tii: &[TiiCo
             })
         })
         .collect();
-    let known: Vec<Value> = txdb
+    let mut known: Vec<Value> = txdb
         .ensemble(eid)
         .into_iter()
         .filter(|t| ecc.map(|e| t.ecc == 0 || t.ecc == e).unwrap_or(true))
-        .map(|t| json!({"code": format!("{}-{}", t.main, t.sub), "location": t.location, "lat": t.lat, "lon": t.lon, "power": t.power_kw, "frequency": t.frequency}))
+        .map(|t| json!({"code": format!("{}-{}", t.main, t.sub), "location": t.location, "lat": t.lat, "lon": t.lon, "power": t.power_kw, "frequency": t.frequency, "src": t.src, "url": t.url}))
         .collect();
+    // (sites of the multiplex the CSV has without a code: not received, no code)
+    known.extend(
+        txdb.codeless(eid)
+            .iter()
+            .filter(|t| ecc.map(|e| t.ecc == 0 || t.ecc == e).unwrap_or(true))
+            .map(|t| json!({"code": null, "location": t.location, "lat": t.lat, "lon": t.lon, "power": t.power_kw, "frequency": t.frequency, "src": t.src, "url": t.url})),
+    );
     json!({"type": "tii", "codes": codes, "known": known, "eid": format!("{eid:04X}"), "frequency": frequency})
 }
 

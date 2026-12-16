@@ -101,6 +101,13 @@ impl Radio {
     /// The TII view of the multiplex now: with the position others may see,
     /// and, when the dead zone hides the real one, with that for the admins.
     pub(super) fn refresh_tii(&mut self) {
+        // (the MagicDAB list: the map asked for the codes heard it does not answer yet)
+        if let (true, Some(eid), Some(ecc)) = (self.settings.txdb.magicdab, self.ensemble.eid, self.ensemble.ecc) {
+            let codes: Vec<(u8, u8)> = self.tii_codes.iter().map(|c| (c.main, c.sub)).collect();
+            if !codes.is_empty() {
+                self.txremote.want(&self.map_url(), self.settings.server_map.enabled, ecc, eid, &codes);
+            }
+        }
         let public = self.settings.public_location();
         self.tii = super::rx::tii_view(
             &self.txdb,
@@ -111,6 +118,59 @@ impl Radio {
             self.frequency,
         );
         self.tii_admin = (public != self.settings.location).then(|| self.tii_json());
+    }
+
+    /// The server map asked (the MagicDAB list, the station follower's hints):
+    /// in one form and over https only, as for the entry on the map
+    /// (servermap.rs); another address is the default map.
+    pub(super) fn map_url(&self) -> String {
+        let u = crate::servermap::canonical_map(&self.settings.server_map.url);
+        if u.starts_with("https://") {
+            u
+        } else {
+            crate::servermap::DEFAULT_URL.to_string()
+        }
+    }
+
+    /// After the transmitter base settings changed: the MagicDAB list in or
+    /// out, the preferred list, the TII views anew.
+    pub(super) fn txdb_settings_changed(&mut self) {
+        self.txdb.prefer_remote = self.settings.txdb.prefer == crate::config::TxdbPrefer::Magicdab;
+        self.txdb.set_remote(if self.settings.txdb.magicdab { self.txremote.transmitters() } else { Default::default() });
+        self.txremote_list_at = Instant::now().checked_sub(Duration::from_secs(3600)).unwrap_or_else(Instant::now);
+        self.refresh_tii();
+        self.broadcast_tii();
+    }
+
+    /// The MagicDAB list: new answers of the map into the TII views; the codes
+    /// of the station list (scans, other multiplexes) given to it every 10 minutes.
+    pub(super) fn txremote_tick(&mut self) {
+        if !self.settings.txdb.magicdab {
+            return;
+        }
+        if self.txremote.take_changed() {
+            self.txdb.set_remote(self.txremote.transmitters());
+            self.refresh_tii();
+            self.broadcast_tii();
+        }
+        // (new sources: their attribution to the pages open, as after an import)
+        if self.txremote.take_sources_changed() {
+            for id in self.hub.ids() {
+                let h = self.hello_json(id);
+                self.hub.send(id, text(&h));
+            }
+        }
+        if self.txremote_list_at.elapsed() >= Duration::from_secs(600) {
+            self.txremote_list_at = Instant::now();
+            let map = self.map_url();
+            for e in &self.service_list.ensembles {
+                let codes: Vec<(u8, u8)> =
+                    e.tii.iter().filter_map(|c| c.split_once('-').and_then(|(m, s)| Some((m.parse().ok()?, s.parse().ok()?)))).collect();
+                if e.ecc != 0 && !codes.is_empty() {
+                    self.txremote.want(&map, self.settings.server_map.enabled, e.ecc, e.eid, &codes);
+                }
+            }
+        }
     }
 
     /// The TII view to the main receiver's listeners (the admins' own one).

@@ -249,6 +249,20 @@ impl Radio {
             self.settings.radiodns_playing_only = v;
             self.request_radiodns();
         }
+        // the transmitter base: the MagicDAB list on or off, which list wins
+        if let Some(v) = s.get("txdb").and_then(|v| v.as_object()) {
+            let mut t = self.settings.txdb.clone();
+            if let Some(b) = v.get("magicdab").and_then(|b| b.as_bool()) {
+                t.magicdab = b;
+            }
+            if let Some(p) = v.get("prefer").and_then(|p| serde_json::from_value::<crate::config::TxdbPrefer>(p.clone()).ok()) {
+                t.prefer = p;
+            }
+            if t != self.settings.txdb {
+                self.settings.txdb = t;
+                self.txdb_settings_changed();
+            }
+        }
         // a receiver kept on one channel, one station (null or empty: none)
         let mut locks = false;
         if let Some(v) = s.get("lockChannel") {

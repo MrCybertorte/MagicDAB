@@ -1,4 +1,6 @@
-//! Transmitter database for TII decoding, imported from a CSV file.
+//! Transmitter database for TII decoding: the admin's CSV file and the MagicDAB
+//! list (the server map's answers for the codes heard, txremote.rs); where both
+//! know a code, the one the settings prefer (the CSV by default).
 //!
 //! The format: columns separated by semicolons (id; country; channel; label; EId; TII; location;
 //! latitude; longitude; altitude; height; polarization; frequency MHz; power kW).
@@ -25,6 +27,13 @@ pub struct Transmitter {
     pub polarization: String,
     pub frequency: u32,
     pub power_kw: f32,
+    /// Where it comes from: a source of the MagicDAB list (its attribution,
+    /// txremote::Source); none for the admin's CSV.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    /// The site's page at its source (RadioPolska), opened from the TII view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// A code found only on another channel names a transmitter at most this far
@@ -33,7 +42,15 @@ const MOVED_KM: f64 = 300.0;
 
 #[derive(Default)]
 pub struct TxDb {
+    /// The admin's CSV.
     by_key: HashMap<(u16, u8, u8), Vec<Transmitter>>,
+    /// The MagicDAB list (empty with it off).
+    remote: HashMap<(u16, u8, u8), Vec<Transmitter>>,
+    /// The MagicDAB list wins where both know a code.
+    pub prefer_remote: bool,
+    /// Transmitters of the CSV without a TII code, per EId: shown as not
+    /// received on the TII map, never named for a code.
+    codeless: HashMap<u16, Vec<Transmitter>>,
     pub count: usize,
     pub updated: Option<i64>,
 }
@@ -77,6 +94,7 @@ impl TxDb {
     /// Parse CSV content; returns the number of transmitters.
     pub fn parse(&mut self, txt: &str) -> usize {
         self.by_key.clear();
+        self.codeless.clear();
         self.count = 0;
         let txt = txt.trim_start_matches('\u{feff}');
         for (n, line) in txt.lines().enumerate() {
@@ -85,7 +103,7 @@ impl TxDb {
                 continue;
             }
             let cols: Vec<&str> = line.split(';').map(|c| c.trim()).collect();
-            if cols.len() < 14 || cols[5].is_empty() {
+            if cols.len() < 14 {
                 continue;
             }
             let lat: f64 = cols[7].replace(',', ".").parse().unwrap_or(f64::NAN);
@@ -94,7 +112,8 @@ impl TxDb {
                 continue;
             }
             let Ok(eid) = u16::from_str_radix(cols[4].trim_start_matches("0x"), 16) else { continue };
-            let Ok(tii) = cols[5].parse::<u16>() else { continue };
+            // (no code: a site of the multiplex all the same, for the TII map)
+            let tii = cols[5].parse::<u16>().ok();
             let country = cols[1].to_uppercase();
             let tx = Transmitter {
                 ecc: ecc_for_country(&country),
@@ -102,8 +121,8 @@ impl TxDb {
                 channel: cols[2].to_string(),
                 label: cols[3].to_string(),
                 eid,
-                main: (tii / 100) as u8,
-                sub: (tii % 100) as u8,
+                main: tii.map_or(0, |t| (t / 100) as u8),
+                sub: tii.map_or(0, |t| (t % 100) as u8),
                 location: cols[6].to_string(),
                 lat,
                 lon,
@@ -112,7 +131,13 @@ impl TxDb {
                 polarization: cols[11].to_string(),
                 frequency: (cols[12].replace(',', ".").parse::<f64>().unwrap_or(0.0) * 1000.0).round() as u32,
                 power_kw: cols[13].replace(',', ".").parse().unwrap_or(0.0),
+                src: None,
+                url: None,
             };
+            if tii.is_none() {
+                self.codeless.entry(tx.eid).or_default().push(tx);
+                continue;
+            }
             self.by_key.entry((tx.eid, tx.main, tx.sub)).or_default().push(tx);
             self.count += 1;
         }
@@ -128,7 +153,7 @@ impl TxDb {
     /// code (two transmitters mixed, the distorted TII of a strong one), not
     /// that transmitter: one 572 km off on the other channel got the place before.
     pub fn find(&self, eid: u16, ecc: Option<u8>, main: u8, sub: u8, freq_khz: u32, near: Option<(f64, f64)>) -> Option<&Transmitter> {
-        let list = self.by_key.get(&(eid, main, sub))?;
+        let list = self.list(&(eid, main, sub))?;
         let dist = |t: &Transmitter| near.map(|(lat, lon)| distance_azimuth(lat, lon, t.lat, t.lon).0);
         // (a few kHz either way: lists give MHz with three decimals)
         let on = |t: &&Transmitter| freq_khz == 0 || t.frequency == 0 || t.frequency.abs_diff(freq_khz) <= 8;
@@ -147,14 +172,49 @@ impl TxDb {
         list.iter().filter(|t| dist(t).is_some_and(|d| d <= MOVED_KM)).min_by_key(key)
     }
 
+    /// The admin's CSV gone (Settings > TII, the bin): the MagicDAB list stays.
+    pub fn clear_csv(&mut self) {
+        self.by_key.clear();
+        self.codeless.clear();
+        self.count = 0;
+        self.updated = None;
+    }
+
+    /// The MagicDAB list as the map answered so far (txremote.rs); empty with it off.
+    pub fn set_remote(&mut self, remote: HashMap<(u16, u8, u8), Vec<Transmitter>>) {
+        self.remote = remote;
+    }
+
+    /// Codes the MagicDAB list names.
+    pub fn remote_count(&self) -> usize {
+        self.remote.len()
+    }
+
+    /// The transmitters of a code: of the preferred list, else of the other.
+    fn list(&self, key: &(u16, u8, u8)) -> Option<&Vec<Transmitter>> {
+        let (first, second) = if self.prefer_remote { (&self.remote, &self.by_key) } else { (&self.by_key, &self.remote) };
+        first.get(key).or_else(|| second.get(key))
+    }
+
+    /// Every code of both lists once, with the transmitters `list` gives it.
+    fn all(&self) -> impl Iterator<Item = (&(u16, u8, u8), &Vec<Transmitter>)> {
+        let (first, second) = if self.prefer_remote { (&self.remote, &self.by_key) } else { (&self.by_key, &self.remote) };
+        first.iter().chain(second.iter().filter(move |(k, _)| !first.contains_key(*k)))
+    }
+
     /// The transmitters within `km` of `lat`, `lon`.
     pub fn within(&self, lat: f64, lon: f64, km: f64) -> Vec<&Transmitter> {
-        self.by_key.values().flatten().filter(|t| distance_azimuth(lat, lon, t.lat, t.lon).0 <= km).collect()
+        self.all().flat_map(|(_, v)| v.iter()).filter(|t| distance_azimuth(lat, lon, t.lat, t.lon).0 <= km).collect()
+    }
+
+    /// The CSV's transmitters of an ensemble without a TII code.
+    pub fn codeless(&self, eid: u16) -> &[Transmitter] {
+        self.codeless.get(&eid).map_or(&[], |v| v.as_slice())
     }
 
     /// All transmitters of an ensemble (for showing undetected ones on the map).
     pub fn ensemble(&self, eid: u16) -> Vec<&Transmitter> {
-        self.by_key.iter().filter(|((e, _, _), _)| *e == eid).flat_map(|(_, v)| v.iter()).collect()
+        self.all().filter(|((e, _, _), _)| *e == eid).flat_map(|(_, v)| v.iter()).collect()
     }
 
     /// How far (km) from `lat`, `lon` the ensemble on `freq_khz` comes: its
@@ -202,6 +262,64 @@ pub fn distance_azimuth(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> (f64, f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transmitter_without_a_code_is_a_site_of_its_multiplex_only() {
+        let mut db = TxDb::default();
+        let n = db.parse(
+            "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+             1;PL;5B;Example Mux;3A5D;;Northfield/Hill Tower;49.9;19.2;1000;50;v;176.640;1\n\
+             2;PL;5B;Example Mux;3A5D;none;Southfield/Mill Street;50.2;18.8;0;0;v;176.640;1\n",
+        );
+        assert_eq!(n, 0, "no code: not counted");
+        assert_eq!(db.codeless(0x3A5D).len(), 2);
+        assert!(db.ensemble(0x3A5D).is_empty());
+        assert!(db.find(0x3A5D, Some(0xE2), 0, 0, 176640, None).is_none());
+    }
+
+    #[test]
+    fn the_preferred_list_wins_where_both_know_a_code() {
+        let mut db = TxDb::default();
+        db.parse(
+            "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+             1;PL;11B;Example Mux;3C9A;807;CSV Eastbrook;51.5;18.5;0;0;v;218.640;10\n",
+        );
+        let remote = |code: (u8, u8), name: &str| Transmitter {
+            country: "PL".into(),
+            channel: "11B".into(),
+            label: "Example Mux".into(),
+            eid: 0x3C9A,
+            ecc: 0xE2,
+            main: code.0,
+            sub: code.1,
+            location: name.into(),
+            lat: 52.07,
+            lon: 17.57,
+            altitude: 0.0,
+            height: 0.0,
+            polarization: "v".into(),
+            frequency: 218640,
+            power_kw: 10.0,
+            src: Some("radiopolska".into()),
+            url: None,
+        };
+        let mut list = HashMap::new();
+        list.insert((0x3C9A, 8, 7), vec![remote((8, 7), "Eastbrook/Water Tower")]);
+        list.insert((0x3C9A, 8, 5), vec![remote((8, 5), "Westmoor/Radio Mast")]);
+        db.set_remote(list);
+        let name = |db: &TxDb, m, s| db.find(0x3C9A, Some(0xE2), m, s, 218640, None).map(|t| t.location.clone());
+        // the CSV by default; a code only the MagicDAB list knows from there
+        assert_eq!(name(&db, 8, 7).as_deref(), Some("CSV Eastbrook"));
+        assert_eq!(name(&db, 8, 5).as_deref(), Some("Westmoor/Radio Mast"));
+        assert_eq!(db.ensemble(0x3C9A).len(), 2);
+        db.prefer_remote = true;
+        assert_eq!(name(&db, 8, 7).as_deref(), Some("Eastbrook/Water Tower"));
+        assert_eq!(db.find(0x3C9A, Some(0xE2), 8, 7, 0, None).and_then(|t| t.src.clone()).as_deref(), Some("radiopolska"));
+        // the MagicDAB list off: the CSV alone
+        db.set_remote(HashMap::new());
+        assert_eq!(name(&db, 8, 5), None);
+        assert_eq!(db.remote_count(), 0);
+    }
 
     #[test]
     fn a_multiplex_is_as_far_as_its_nearest_transmitter_heard_else_known() {
