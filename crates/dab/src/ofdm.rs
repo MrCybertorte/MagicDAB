@@ -422,6 +422,12 @@ pub struct OfdmDemodulator {
     trate_frames: u32,
     /// Frames in a row whose drift was far from the one learnt.
     trate_far: u32,
+    /// The drift left after the learnt one in the differential products
+    /// (span products of the frames, averaged as vectors), its length's
+    /// average and frames (`check_drift`).
+    trate_check: Complex32,
+    trate_check_len: f32,
+    trate_check_frames: u32,
     /// Coherent outputs with their decided phases taken off (timing_residual).
     resid: Vec<Complex32>,
     /// Null symbol power of every carrier, averaged over frames, and the noise
@@ -527,6 +533,9 @@ impl OfdmDemodulator {
             trate: 0.0,
             trate_frames: 0,
             trate_far: 0,
+            trate_check: Complex32::new(0.0, 0.0),
+            trate_check_len: 0.0,
+            trate_check_frames: 0,
             resid: vec![Complex32::new(0.0, 0.0); T_U],
             cnoise: vec![0.0; T_U],
             s2c: vec![0.0; T_U],
@@ -592,6 +601,9 @@ impl OfdmDemodulator {
         self.view_frames = 0;
         // (the clock's average stays: the same clock on every channel)
         self.sro_acc = Complex32::new(0.0, 0.0);
+        self.trate_check = Complex32::new(0.0, 0.0);
+        self.trate_check_len = 0.0;
+        self.trate_check_frames = 0;
     }
 
     /// Run until the source ends or `stop` is set.
@@ -668,6 +680,40 @@ impl OfdmDemodulator {
                 log::info!("sample clock correction off (within {SRO_OFF_PPM:.0} ppm or not measurable)");
             }
         }
+    }
+
+    /// The drift learnt from the coherent symbols checked against the
+    /// differential products. The coherent measurement is fine but ambiguous
+    /// (a quarter turn over 256 carriers): learnt once from frames of no
+    /// signal, a drift 84 ppm off measured itself as right, and the products
+    /// of two symbols turned by its error from carrier to carrier (on air
+    /// 2026-12-15, after a transmitter's outage: MER 9.5 dB at an SNR of 16 for
+    /// four hours, until a restart; 120 ppm set in a recording: MER 11 dB
+    /// instead of 15 to its end). The phase slope of the differential products
+    /// over SRO_SPAN carriers tells the drift left over without ambiguity (to
+    /// about 700 ppm), only less finely: one clearly off, and agreed on for
+    /// seconds, is taken over, and the coherent learning starts from there.
+    fn check_drift(&mut self, acc: Complex32) {
+        if acc.norm() <= 0.0 {
+            return;
+        }
+        self.trate_check += (acc - self.trate_check) * SRO_AVG_GAIN;
+        self.trate_check_len += (acc.norm() - self.trate_check_len) * SRO_AVG_GAIN;
+        self.trate_check_frames = self.trate_check_frames.saturating_add(1);
+        let left = self.trate_check.arg() / (4 * SRO_SPAN) as f32;
+        let ppm = left * T_U as f32 / (2.0 * PI * T_S as f32) * 1e6;
+        let agree = self.trate_check.norm() / self.trate_check_len.max(1e-20);
+        if self.trate_check_frames < SRO_SETTLE_FRAMES || agree < SRO_ON_AGREE || ppm.abs() < SRO_ON_PPM {
+            return;
+        }
+        let learnt = self.trate * T_U as f32 / (2.0 * PI * T_S as f32) * 1e6;
+        log::info!("timing drift learnt {learnt:+.0} ppm, the points say {ppm:+.0} ppm more: learnt anew");
+        self.trate = (self.trate + left).clamp(-DD_RATE_MAX, DD_RATE_MAX);
+        self.trate_frames = 0;
+        self.trate_far = 0;
+        self.trate_check = Complex32::new(0.0, 0.0);
+        self.trate_check_len = 0.0;
+        self.trate_check_frames = 0;
     }
 
     fn fft_window(&mut self, offset: usize, out_idx: usize) {
@@ -1426,6 +1472,9 @@ impl OfdmDemodulator {
 
         self.frame.snr_db = self.snr;
         self.frame.freq_offset_hz = self.buf.nco_freq + fine_offset;
+        if dd {
+            self.check_drift(self.sro_acc);
+        }
         self.update_sro(self.frame.freq_offset_hz);
         self.frame.spectrum = spectrum.map(|mut v| {
             let n = L as f32;
