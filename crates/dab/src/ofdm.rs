@@ -458,6 +458,11 @@ pub struct OfdmDemodulator {
     /// not demodulated, their bits stay erased (zeros). All by default.
     pub msc_symbols: Arc<MscSymbols>,
     symbols: Vec<Vec<Complex32>>,
+    /// Threads for the data symbols of a frame (`ofdm_threads`), the buffers
+    /// of every symbol and of every thread (`symbols_parallel`).
+    threads: usize,
+    par: Vec<SymBuf>,
+    par_scratch: Vec<Scratch>,
     frame: Frame,
     /// Short time spectra for the power envelope inside the channel (acquisition).
     env_fft: Arc<dyn Fft<f32>>,
@@ -558,6 +563,9 @@ impl OfdmDemodulator {
             spectrum_requested: Arc::new(AtomicBool::new(false)),
             msc_symbols: Arc::new(MscSymbols::all()),
             symbols: vec![vec![Complex32::new(0.0, 0.0); T_U]; 2],
+            threads: ofdm_threads(),
+            par: Vec::new(),
+            par_scratch: Vec::new(),
             frame: Frame {
                 fic: vec![0; FIC_BITS],
                 msc: vec![0; MSC_SYMBOLS * BITS_PER_SYMBOL],
@@ -714,6 +722,177 @@ impl OfdmDemodulator {
         self.trate_check = Complex32::new(0.0, 0.0);
         self.trate_check_len = 0.0;
         self.trate_check_frames = 0;
+    }
+
+    /// The data symbols `todo` of a coherent frame ((l, bits wanted); without:
+    /// the phase reference of the next one) on several threads: the FFTs,
+    /// matched filters and differential products of every symbol at once (a
+    /// share of the symbols a thread), what goes from symbol to symbol (the
+    /// phase, the averages, the counts) in order on this thread, then the soft
+    /// bits and the timing measurements at once. The same soft bits as the
+    /// loop of one thread in process_frame: each symbol's sums in the same
+    /// order, the frame's in the order of the symbols.
+    #[allow(clippy::too_many_arguments)]
+    fn symbols_parallel(
+        &mut self,
+        todo: &[(usize, bool)],
+        base: isize,
+        adv: usize,
+        dd: bool,
+        want_spectrum: bool,
+        spectrum: &mut Option<Vec<f32>>,
+        constellation: &mut Option<Vec<Complex32>>,
+        rates: &mut Vec<f32>,
+    ) -> SymTotals {
+        if self.par.is_empty() {
+            // (symbol 0, the phase reference symbol, stays in `symbols`)
+            self.par = (0..L).map(|_| SymBuf::new()).collect();
+        }
+        let shares = split_shares(todo, self.threads);
+        while self.par_scratch.len() < shares.len() {
+            self.par_scratch.push(Scratch::new(self.fft.get_inplace_scratch_len()));
+        }
+        let threads = shares.len();
+
+        // FFTs, matched filters and differential products
+        let mut sums = vec![SymSums::default(); todo.len()];
+        {
+            let ctx = PassCtx {
+                buf: &self.buf,
+                fft: &*self.fft,
+                active: &self.active,
+                hest: &self.hest,
+                prs: &self.symbols[0],
+                base,
+                adv,
+                dd,
+                trate: self.trate,
+                sro: self.sro,
+                sro_slope: self.sro_slope,
+                cpe: self.cpe,
+            };
+            let mut jobs = Vec::with_capacity(threads);
+            let (mut bufs, mut from) = (&mut self.par[..], 0);
+            let mut sums_left = &mut sums[..];
+            let mut scratch = self.par_scratch.iter_mut();
+            for (k, r) in shares.iter().enumerate() {
+                let lo = todo[r.start].0;
+                let hi = shares.get(k + 1).map_or(L, |n| todo[n.start].0);
+                let (_, tail) = std::mem::take(&mut bufs).split_at_mut(lo - from);
+                let (mine, rest) = tail.split_at_mut(hi - lo);
+                (bufs, from) = (rest, hi);
+                let (my_sums, rest) = std::mem::take(&mut sums_left).split_at_mut(r.len());
+                sums_left = rest;
+                let scratch = scratch.next().expect("a scratch for every share");
+                jobs.push(FirstShare { items: &todo[r.clone()], lo, bufs: mine, scratch, sums: my_sums });
+            }
+            run_shares(jobs, |job| first_pass(&ctx, job));
+        }
+
+        // in order: the phase of every symbol, the averages and counts
+        let mut t = SymTotals::default();
+        let mut plans = vec![SymPlan::default(); todo.len()];
+        let mut theta = 0f32;
+        let bufs = &self.par;
+        for (j, &(l, full)) in todo.iter().enumerate() {
+            let r = &sums[j];
+            let mut phi = (if l & 1 == 1 { -r.cc4 } else { r.cc4 }).arg() / 4.0;
+            // (the 90 degree ambiguity resolved against the previous symbol)
+            let q = std::f32::consts::FRAC_PI_2;
+            phi += ((theta - phi) / q).round() * q;
+            theta = phi;
+            let rot = Complex32::from_polar(1.0, -theta);
+            if !full {
+                plans[j] = SymPlan { rot, use_coh: false, trust: 0.0 };
+                continue;
+            }
+            t.detected += 1;
+            let me = &bufs[l];
+            if let Some(sp) = spectrum.as_mut() {
+                for (i, s) in me.y.iter().enumerate() {
+                    sp[i] += s.norm_sqr();
+                }
+            }
+            if l <= FIC_SYMBOLS {
+                t.fic_c4 += (r.c4.norm_sqr() - r.sum_a2).max(0.0).sqrt();
+                t.fic_abs += r.sum_abs;
+            }
+            if let Some(sp) = r.span {
+                self.sro_acc += sp;
+            }
+            t.sig_power += r.sum_pw as f64;
+            if want_spectrum && CONSTELLATION_SYMBOLS.contains(&l) && r.sum_abs > 0.0 {
+                let mean = r.sum_abs / K as f32;
+                let cp = &self.carrier_power;
+                constellation.get_or_insert_with(Vec::new).extend(self.active.iter().step_by(4).map(|&b| {
+                    let p = cp[b];
+                    me.z[b] / if p > 0.0 { p } else { mean }
+                }));
+            }
+            let mean_abs = r.sum_abs / K as f32;
+            if self.soft_ref <= 0.0 {
+                self.soft_ref = mean_abs;
+            } else {
+                self.soft_ref += (mean_abs - self.soft_ref) * SOFT_REF_ALPHA;
+            }
+            let rho_diff = r.c4.norm() / r.sum_abs.max(1e-20);
+            let rho_coh = r.cc4.norm() / r.csum.max(1e-20);
+            for &bin in &self.active {
+                let p = &mut self.carrier_power[bin];
+                *p += (me.y[bin].norm_sqr() - *p) * 0.1;
+            }
+            let use_coh = match self.soft_mode {
+                4 => true,
+                5 => false,
+                _ => rho_coh >= coh_margin() * rho_diff,
+            };
+            let rho = rho_coh.max(rho_diff);
+            let trust = ((rho - 0.06) / 0.06).clamp(0.0, 1.0);
+            if use_coh {
+                self.coherent_symbols += 1;
+            } else {
+                self.differential_symbols += 1;
+            }
+            plans[j] = SymPlan { rot, use_coh, trust };
+        }
+
+        // soft bits and timing measurements
+        let mut measured = vec![None; todo.len()];
+        {
+            let cn = carrier_noise() && self.s2c[self.active[0]] > 0.0;
+            let ctx = BitsCtx {
+                active: &self.active,
+                deinterleave: &self.deinterleave,
+                hest: &self.hest,
+                prs_m: &self.prs_m,
+                prs: &self.symbols[0],
+                carrier_power: &self.carrier_power,
+                noise: if cn { Some(&self.s2c[..]) } else { None },
+                s2: self.noise_power,
+                dd,
+                bufs: &self.par,
+                sums: &sums,
+                plans: &plans,
+            };
+            let mut outs: Vec<Option<&mut [i8]>> = Vec::with_capacity(L);
+            outs.push(None);
+            outs.extend(self.frame.fic.chunks_mut(BITS_PER_SYMBOL).map(Some));
+            outs.extend(self.frame.msc.chunks_mut(BITS_PER_SYMBOL).map(Some));
+            let mut jobs = Vec::with_capacity(threads);
+            let mut measured_left = &mut measured[..];
+            let mut scratch = self.par_scratch.iter_mut();
+            for r in &shares {
+                let items = &todo[r.clone()];
+                let outs = items.iter().filter(|x| x.1).map(|&(l, _)| outs[l].take().expect("one output a symbol")).collect();
+                let (mine, rest) = std::mem::take(&mut measured_left).split_at_mut(r.len());
+                measured_left = rest;
+                let scratch = scratch.next().expect("a scratch for every share");
+                jobs.push(SecondShare { items, first: r.start, outs, scratch, measured: mine });
+            }
+            run_shares(jobs, |job| second_pass(&ctx, job));
+        }
+        rates.extend(measured.into_iter().flatten());
+        t
     }
 
     fn fft_window(&mut self, offset: usize, out_idx: usize) {
@@ -1140,47 +1319,181 @@ impl OfdmDemodulator {
         // how far the points of the FIC symbols are from where QPSK puts them
         // (mer_db): the fourth power of each product summed, and its amplitudes
         let (mut fic_c4, mut fic_abs) = (0f32, 0f32);
-        for l in 1..L {
-            let full = wanted(l);
-            // the symbol before a wanted one is its phase reference: transformed
-            // and (coherent detection) compensated, its bits not detected
-            let reference = !full && l + 1 < L && wanted(l + 1);
-            if !full {
-                let o = (l - 1 - FIC_SYMBOLS) * BITS_PER_SYMBOL;
-                self.frame.msc[o..o + BITS_PER_SYMBOL].fill(0);
-                if !reference {
+        // (coherent detection on several cores: the same soft bits, symbols_parallel)
+        let parallel = coherent && self.threads > 1 && hmode() != 1;
+        if parallel {
+            let mut todo: Vec<(usize, bool)> = Vec::with_capacity(L);
+            for l in 1..L {
+                let full = wanted(l);
+                if !full {
+                    let o = (l - 1 - FIC_SYMBOLS) * BITS_PER_SYMBOL;
+                    self.frame.msc[o..o + BITS_PER_SYMBOL].fill(0);
+                    if !(l + 1 < L && wanted(l + 1)) {
+                        continue;
+                    }
+                }
+                todo.push((l, full));
+            }
+            let t = self.symbols_parallel(&todo, base, adv, dd, want_spectrum, &mut spectrum, &mut constellation, &mut rates);
+            (detected, sig_power, fic_c4, fic_abs) = (t.detected, t.sig_power, t.fic_c4, t.fic_abs);
+        } else {
+            for l in 1..L {
+                let full = wanted(l);
+                // the symbol before a wanted one is its phase reference: transformed
+                // and (coherent detection) compensated, its bits not detected
+                let reference = !full && l + 1 < L && wanted(l + 1);
+                if !full {
+                    let o = (l - 1 - FIC_SYMBOLS) * BITS_PER_SYMBOL;
+                    self.frame.msc[o..o + BITS_PER_SYMBOL].fill(0);
+                    if !reference {
+                        continue;
+                    }
+                }
+                let cur = l & 1;
+                let prev = cur ^ 1;
+                self.fft_window(at(T_NULL + l * T_S + T_G - adv), cur);
+                // (the drift since the phase reference symbol, whose timing the frame has)
+                let applied = if dd {
+                    self.trate * l as f32
+                } else if self.sro {
+                    self.sro_slope * l as f32
+                } else {
+                    0.0
+                };
+                if applied != 0.0 {
+                    derotate(&mut self.symbols[cur], &self.active, -applied);
+                }
+                let (a, b) = self.symbols.split_at(1);
+                let (ycur, yprev) = if cur == 1 { (&b[0], &a[0]) } else { (&a[0], &b[0]) };
+                if reference {
+                    if coherent {
+                        let mut cc4 = Complex32::new(0.0, 0.0);
+                        for &bin in &self.active {
+                            let c = ycur[bin] * self.hest[bin].conj();
+                            self.ccur[bin] = c;
+                            let a = c.norm();
+                            if a > 0.0 {
+                                let c2 = c * c;
+                                cc4 += c2 * c2 / (a * a * a);
+                            }
+                        }
+                        let mut phi = (if l & 1 == 1 { -cc4 } else { cc4 }).arg() / 4.0;
+                        let q = std::f32::consts::FRAC_PI_2;
+                        phi += ((theta - phi) / q).round() * q;
+                        theta = phi;
+                        let rot = Complex32::from_polar(1.0, -theta);
+                        for &bin in &self.active {
+                            self.ccur[bin] *= rot;
+                        }
+                        if dd {
+                            if let Some(m) = timing_residual(&self.ccur, &self.active, &mut self.resid) {
+                                rates.push((applied + m) / l as f32);
+                            }
+                        }
+                        std::mem::swap(&mut self.cprev, &mut self.ccur);
+                    }
                     continue;
                 }
-            }
-            let cur = l & 1;
-            let prev = cur ^ 1;
-            self.fft_window(at(T_NULL + l * T_S + T_G - adv), cur);
-            // (the drift since the phase reference symbol, whose timing the frame has)
-            let applied = if dd {
-                self.trate * l as f32
-            } else if self.sro {
-                self.sro_slope * l as f32
-            } else {
-                0.0
-            };
-            if applied != 0.0 {
-                derotate(&mut self.symbols[cur], &self.active, -applied);
-            }
-            let (a, b) = self.symbols.split_at(1);
-            let (ycur, yprev) = if cur == 1 { (&b[0], &a[0]) } else { (&a[0], &b[0]) };
-            if reference {
+                detected += 1;
+                if let Some(sp) = spectrum.as_mut() {
+                    for (i, s) in ycur.iter().enumerate() {
+                        sp[i] += s.norm_sqr();
+                    }
+                }
+                // differential demodulation, common phase error removal and normalisation
+                let mut sum_abs = 0f32;
+                let mut sum_a2 = 0f32;
+                let mut sum_pw = 0f32;
+                let mut c4 = Complex32::new(0.0, 0.0);
+                for (i, &bin) in self.active.iter().enumerate() {
+                    let z = ycur[bin] * yprev[bin].conj();
+                    self.zbuf[bin] = z;
+                    let a = z.norm();
+                    sum_abs += a;
+                    sum_a2 += a * a;
+                    sum_pw += ycur[bin].norm_sqr();
+                    // fourth power removes the QPSK modulation, weight by amplitude
+                    let w = if a > 0.0 {
+                        let z2 = z * z;
+                        z2 * z2 / (a * a * a)
+                    } else {
+                        Complex32::new(0.0, 0.0)
+                    };
+                    c4 += w;
+                    self.sro_w4[i] = w;
+                }
+                if l <= FIC_SYMBOLS {
+                    // (without what random phases add to the sum: its square by sum_a2)
+                    fic_c4 += (c4.norm_sqr() - sum_a2).max(0.0).sqrt();
+                    fic_abs += sum_abs;
+                }
+                // (a symbol with some QPSK structure: noise would only walk the estimate)
+                if self.sro && c4.norm() > 0.1 * sum_abs {
+                    self.sro_acc += span_product(&self.sro_w4);
+                }
+                if self.cpe {
+                    // QPSK points sit at odd multiples of 45 degrees, z^4 points to 180 degrees
+                    let delta = (-c4).arg() / 4.0;
+                    let rot = Complex32::from_polar(1.0, -delta);
+                    for &bin in &self.active {
+                        self.zbuf[bin] *= rot;
+                    }
+                }
+                sig_power += sum_pw as f64;
+                if want_spectrum && CONSTELLATION_SYMBOLS.contains(&l) && sum_abs > 0.0 {
+                    let mean = sum_abs / K as f32;
+                    // each carrier against its own level: the frequency response of
+                    // the channel and the receiver (2 dB of tilt across the block seen
+                    // with a HackRF) is no error of the demodulation, and spread the
+                    // points in and out (the MER after equalisation, as an analyser has it)
+                    let cp = &self.carrier_power;
+                    constellation.get_or_insert_with(Vec::new).extend(self.active.iter().step_by(4).map(|&b| {
+                        let p = cp[b];
+                        self.zbuf[b] / if coherent && p > 0.0 { p } else { mean }
+                    }));
+                }
+                // Soft bit scaling uses a long term reference level so that symbols
+                // hit by a fade get proportionally less reliable soft bits, which
+                // the time interleaver and Viterbi decoder can then exploit.
+                let mean_abs = sum_abs / K as f32;
+                if self.soft_ref <= 0.0 {
+                    self.soft_ref = mean_abs;
+                } else {
+                    self.soft_ref += (mean_abs - self.soft_ref) * SOFT_REF_ALPHA;
+                }
+                let reference = match self.soft_mode {
+                    0 => mean_abs,
+                    _ => self.soft_ref,
+                };
+                let scale = if reference > 0.0 { 64.0 / reference } else { 0.0 };
+                let out: &mut [i8] = if l <= FIC_SYMBOLS {
+                    let o = (l - 1) * BITS_PER_SYMBOL;
+                    &mut self.frame.fic[o..o + BITS_PER_SYMBOL]
+                } else {
+                    let o = (l - 1 - FIC_SYMBOLS) * BITS_PER_SYMBOL;
+                    &mut self.frame.msc[o..o + BITS_PER_SYMBOL]
+                };
+                let zb = &self.zbuf;
                 if coherent {
+                    let rho_diff = c4.norm() / sum_abs.max(1e-20);
+                    // matched filter with the channel estimate, common phase error
+                    // from the fourth power (symbol l carries odd multiples of 45
+                    // degrees when l is odd, multiples of 90 degrees otherwise)
                     let mut cc4 = Complex32::new(0.0, 0.0);
+                    let mut csum = 0f32;
                     for &bin in &self.active {
                         let c = ycur[bin] * self.hest[bin].conj();
                         self.ccur[bin] = c;
                         let a = c.norm();
+                        csum += a;
                         if a > 0.0 {
                             let c2 = c * c;
                             cc4 += c2 * c2 / (a * a * a);
                         }
                     }
+                    let rho_coh = cc4.norm() / csum.max(1e-20);
                     let mut phi = (if l & 1 == 1 { -cc4 } else { cc4 }).arg() / 4.0;
+                    // resolve the 90 degree ambiguity against the previous symbol
                     let q = std::f32::consts::FRAC_PI_2;
                     phi += ((theta - phi) / q).round() * q;
                     theta = phi;
@@ -1193,234 +1506,63 @@ impl OfdmDemodulator {
                             rates.push((applied + m) / l as f32);
                         }
                     }
+                    let s2 = self.noise_power;
+                    for &bin in &self.active {
+                        let p = &mut self.carrier_power[bin];
+                        *p += (ycur[bin].norm_sqr() - *p) * 0.1;
+                    }
+                    // Coherent detection needs a clearly better constellation than
+                    // differential detection: on static channels its coherence is about
+                    // twice as high, while long SFN channels (paths beyond the guard
+                    // interval), fast fading or a broken estimate after a timing jump
+                    // favour the previous symbol as the reference.
+                    // Mode 4 forces coherent, mode 5 differential detection (for tests).
+                    let use_coh = match self.soft_mode {
+                        4 => true,
+                        5 => false,
+                        _ => rho_coh >= coh_margin() * rho_diff,
+                    };
+                    // A symbol without any QPSK structure (random phases give about
+                    // 0.03) is noise, e.g. after lost samples: erase it instead of
+                    // feeding confident garbage to the Viterbi decoder.
+                    let rho = rho_coh.max(rho_diff);
+                    let trust = ((rho - 0.06) / 0.06).clamp(0.0, 1.0);
+                    let cn = carrier_noise() && self.s2c[self.active[0]] > 0.0;
+                    if use_coh {
+                        self.coherent_symbols += 1;
+                        let noise = if cn { Some(&self.s2c[..]) } else { None };
+                        coherent_llr(out, l, &self.deinterleave, &self.ccur, &self.cprev, &self.prs_m, noise, s2, soft_gain() * trust);
+                    } else {
+                        self.differential_symbols += 1;
+                        let g = soft_gain() * 2.0 / s2 * trust;
+                        differential_llr(out, &self.deinterleave, zb, ycur, yprev, &self.hest, &self.carrier_power, s2, sum_pw, g);
+                    }
                     std::mem::swap(&mut self.cprev, &mut self.ccur);
-                }
-                continue;
-            }
-            detected += 1;
-            if let Some(sp) = spectrum.as_mut() {
-                for (i, s) in ycur.iter().enumerate() {
-                    sp[i] += s.norm_sqr();
-                }
-            }
-            // differential demodulation, common phase error removal and normalisation
-            let mut sum_abs = 0f32;
-            let mut sum_a2 = 0f32;
-            let mut sum_pw = 0f32;
-            let mut c4 = Complex32::new(0.0, 0.0);
-            for (i, &bin) in self.active.iter().enumerate() {
-                let z = ycur[bin] * yprev[bin].conj();
-                self.zbuf[bin] = z;
-                let a = z.norm();
-                sum_abs += a;
-                sum_a2 += a * a;
-                sum_pw += ycur[bin].norm_sqr();
-                // fourth power removes the QPSK modulation, weight by amplitude
-                let w = if a > 0.0 {
-                    let z2 = z * z;
-                    z2 * z2 / (a * a * a)
-                } else {
-                    Complex32::new(0.0, 0.0)
-                };
-                c4 += w;
-                self.sro_w4[i] = w;
-            }
-            if l <= FIC_SYMBOLS {
-                // (without what random phases add to the sum: its square by sum_a2)
-                fic_c4 += (c4.norm_sqr() - sum_a2).max(0.0).sqrt();
-                fic_abs += sum_abs;
-            }
-            // (a symbol with some QPSK structure: noise would only walk the estimate)
-            if self.sro && c4.norm() > 0.1 * sum_abs {
-                self.sro_acc += span_product(&self.sro_w4);
-            }
-            if self.cpe {
-                // QPSK points sit at odd multiples of 45 degrees, z^4 points to 180 degrees
-                let delta = (-c4).arg() / 4.0;
-                let rot = Complex32::from_polar(1.0, -delta);
-                for &bin in &self.active {
-                    self.zbuf[bin] *= rot;
-                }
-            }
-            sig_power += sum_pw as f64;
-            if want_spectrum && CONSTELLATION_SYMBOLS.contains(&l) && sum_abs > 0.0 {
-                let mean = sum_abs / K as f32;
-                // each carrier against its own level: the frequency response of
-                // the channel and the receiver (2 dB of tilt across the block seen
-                // with a HackRF) is no error of the demodulation, and spread the
-                // points in and out (the MER after equalisation, as an analyser has it)
-                let cp = &self.carrier_power;
-                constellation.get_or_insert_with(Vec::new).extend(self.active.iter().step_by(4).map(|&b| {
-                    let p = cp[b];
-                    self.zbuf[b] / if coherent && p > 0.0 { p } else { mean }
-                }));
-            }
-            // Soft bit scaling uses a long term reference level so that symbols
-            // hit by a fade get proportionally less reliable soft bits, which
-            // the time interleaver and Viterbi decoder can then exploit.
-            let mean_abs = sum_abs / K as f32;
-            if self.soft_ref <= 0.0 {
-                self.soft_ref = mean_abs;
-            } else {
-                self.soft_ref += (mean_abs - self.soft_ref) * SOFT_REF_ALPHA;
-            }
-            let reference = match self.soft_mode {
-                0 => mean_abs,
-                _ => self.soft_ref,
-            };
-            let scale = if reference > 0.0 { 64.0 / reference } else { 0.0 };
-            let out: &mut [i8] = if l <= FIC_SYMBOLS {
-                let o = (l - 1) * BITS_PER_SYMBOL;
-                &mut self.frame.fic[o..o + BITS_PER_SYMBOL]
-            } else {
-                let o = (l - 1 - FIC_SYMBOLS) * BITS_PER_SYMBOL;
-                &mut self.frame.msc[o..o + BITS_PER_SYMBOL]
-            };
-            let zb = &self.zbuf;
-            if coherent {
-                let rho_diff = c4.norm() / sum_abs.max(1e-20);
-                // matched filter with the channel estimate, common phase error
-                // from the fourth power (symbol l carries odd multiples of 45
-                // degrees when l is odd, multiples of 90 degrees otherwise)
-                let mut cc4 = Complex32::new(0.0, 0.0);
-                let mut csum = 0f32;
-                for &bin in &self.active {
-                    let c = ycur[bin] * self.hest[bin].conj();
-                    self.ccur[bin] = c;
-                    let a = c.norm();
-                    csum += a;
-                    if a > 0.0 {
-                        let c2 = c * c;
-                        cc4 += c2 * c2 / (a * a * a);
+                } else if self.soft_mode == 2 && self.noise_power > 0.0 {
+                    // channel state aware LLR for DQPSK with a noisy reference:
+                    // LLR ~ Re(z) * |H|^2 / (2 |H|^2 s^2 + s^4)
+                    let s2 = self.noise_power;
+                    let s4 = s2 * s2;
+                    for &bin in &self.active {
+                        let p = &mut self.carrier_power[bin];
+                        *p += (ycur[bin].norm_sqr() - *p) * 0.15;
                     }
-                }
-                let rho_coh = cc4.norm() / csum.max(1e-20);
-                let mut phi = (if l & 1 == 1 { -cc4 } else { cc4 }).arg() / 4.0;
-                // resolve the 90 degree ambiguity against the previous symbol
-                let q = std::f32::consts::FRAC_PI_2;
-                phi += ((theta - phi) / q).round() * q;
-                theta = phi;
-                let rot = Complex32::from_polar(1.0, -theta);
-                for &bin in &self.active {
-                    self.ccur[bin] *= rot;
-                }
-                if dd {
-                    if let Some(m) = timing_residual(&self.ccur, &self.active, &mut self.resid) {
-                        rates.push((applied + m) / l as f32);
-                    }
-                }
-                let s2 = self.noise_power;
-                for &bin in &self.active {
-                    let p = &mut self.carrier_power[bin];
-                    *p += (ycur[bin].norm_sqr() - *p) * 0.1;
-                }
-                // Coherent detection needs a clearly better constellation than
-                // differential detection: on static channels its coherence is about
-                // twice as high, while long SFN channels (paths beyond the guard
-                // interval), fast fading or a broken estimate after a timing jump
-                // favour the previous symbol as the reference.
-                // Mode 4 forces coherent, mode 5 differential detection (for tests).
-                let use_coh = match self.soft_mode {
-                    4 => true,
-                    5 => false,
-                    _ => rho_coh >= coh_margin() * rho_diff,
-                };
-                // A symbol without any QPSK structure (random phases give about
-                // 0.03) is noise, e.g. after lost samples: erase it instead of
-                // feeding confident garbage to the Viterbi decoder.
-                let rho = rho_coh.max(rho_diff);
-                let trust = ((rho - 0.06) / 0.06).clamp(0.0, 1.0);
-                let cn = carrier_noise() && self.s2c[self.active[0]] > 0.0;
-                if use_coh {
-                    self.coherent_symbols += 1;
-                    let exact = exact_llr();
-                    let comb = |x: f32, y: f32| if exact { max_star(x, y) } else { x.max(y) };
-                    let g = soft_gain() * trust;
-                    let pp = (l - 1) & 1;
-                    for &(n, bin) in &self.deinterleave {
-                        // log-likelihoods of the phases: the projections times 2 / noise
-                        let k = 2.0 / if cn { self.s2c[bin] } else { s2 };
-                        let cc = self.ccur[bin];
-                        let b = [proj(cc, pp ^ 1), proj(cc, (pp ^ 1) + 2), proj(cc, (pp ^ 1) + 4), proj(cc, (pp ^ 1) + 6)].map(|v| v * k);
-                        // log-likelihood of the phase steps of 45, 135, 225 and 315
-                        // degrees: summed over the phases of the previous symbol (or
-                        // its largest term, MAGICDAB_EXACTLLR=0)
-                        let mut step = [f32::NEG_INFINITY; 4];
-                        if l == 1 {
-                            let i0 = (self.prs_m[bin] >> 1) as usize;
-                            for (di, m) in step.iter_mut().enumerate() {
-                                *m = b[(i0 + di) & 3];
-                            }
-                        } else {
-                            let cp = self.cprev[bin];
-                            let a = [proj(cp, pp), proj(cp, pp + 2), proj(cp, pp + 4), proj(cp, pp + 6)].map(|v| v * k);
-                            for (i, &ai) in a.iter().enumerate() {
-                                for (di, m) in step.iter_mut().enumerate() {
-                                    *m = comb(*m, ai + b[(i + di + pp) & 3]);
-                                }
-                            }
-                        }
-                        let llr_i = comb(step[0], step[3]) - comb(step[1], step[2]);
-                        let llr_q = comb(step[0], step[1]) - comb(step[2], step[3]);
-                        out[n] = (llr_i * g).clamp(-127.0, 127.0).round() as i8;
-                        out[n + K] = (llr_q * g).clamp(-127.0, 127.0).round() as i8;
-                    }
-                } else {
-                    // Non-coherent detection of the symbol pair (unknown channel
-                    // phase): p(Y1, Y2 | D) ~ I0(2 |H| / s^2 * |Y1 + Y2 D*|) with
-                    // |Y1 + Y2 D*|^2 = |Y1|^2 + |Y2|^2 + 2 Re(z D*), max-log. The
-                    // square root makes large noisy products count less, and the
-                    // scale matches the coherent LLRs.
-                    // The signal power of the symbol is used for all carriers: per
-                    // carrier estimates are too noisy at low SNR (and the channel
-                    // estimate may be broken after a timing jump).
-                    self.differential_symbols += 1;
-                    let h2 = (sum_pw / K as f32 - s2).max(0.1 * s2);
-                    let g = soft_gain() * 2.0 / s2 * trust;
-                    let hmode = hmode();
                     for &(n, bin) in &self.deinterleave {
                         let z = zb[bin];
-                        let a = ycur[bin].norm_sqr() + yprev[bin].norm_sqr();
-                        let hk = match hmode {
-                            1 => (self.carrier_power[bin] - s2).max(0.1 * s2).sqrt(),
-                            2 => self.hest[bin].norm(),
-                            3 => (0.5 * a - s2).max(0.1 * s2).sqrt(),
-                            _ => h2.sqrt(),
-                        };
-                        let g = g * hk;
-                        let f = |m: f32| (a + 2.0 * m).max(0.0).sqrt();
-                        let (p1, p3, p5, p7) = (proj(z, 1), proj(z, 3), proj(z, 5), proj(z, 7));
-                        let llr_i = f(p1.max(p7)) - f(p3.max(p5));
-                        let llr_q = f(p1.max(p3)) - f(p5.max(p7));
-                        out[n] = (llr_i * g).clamp(-127.0, 127.0).round() as i8;
-                        out[n + K] = (llr_q * g).clamp(-127.0, 127.0).round() as i8;
+                        let h2 = (self.carrier_power[bin] - s2).max(0.05 * s2);
+                        let w = 20.0 * h2 / (2.0 * h2 * s2 + s4);
+                        out[n] = (z.re * w).clamp(-127.0, 127.0) as i8;
+                        out[n + K] = (z.im * w).clamp(-127.0, 127.0) as i8;
+                    }
+                } else {
+                    for &(n, bin) in &self.deinterleave {
+                        let z = zb[bin];
+                        out[n] = (z.re * scale).clamp(-127.0, 127.0) as i8;
+                        out[n + K] = (z.im * scale).clamp(-127.0, 127.0) as i8;
                     }
                 }
-                std::mem::swap(&mut self.cprev, &mut self.ccur);
-            } else if self.soft_mode == 2 && self.noise_power > 0.0 {
-                // channel state aware LLR for DQPSK with a noisy reference:
-                // LLR ~ Re(z) * |H|^2 / (2 |H|^2 s^2 + s^4)
-                let s2 = self.noise_power;
-                let s4 = s2 * s2;
-                for &bin in &self.active {
-                    let p = &mut self.carrier_power[bin];
-                    *p += (ycur[bin].norm_sqr() - *p) * 0.15;
-                }
-                for &(n, bin) in &self.deinterleave {
-                    let z = zb[bin];
-                    let h2 = (self.carrier_power[bin] - s2).max(0.05 * s2);
-                    let w = 20.0 * h2 / (2.0 * h2 * s2 + s4);
-                    out[n] = (z.re * w).clamp(-127.0, 127.0) as i8;
-                    out[n + K] = (z.im * w).clamp(-127.0, 127.0) as i8;
-                }
-            } else {
-                for &(n, bin) in &self.deinterleave {
-                    let z = zb[bin];
-                    out[n] = (z.re * scale).clamp(-127.0, 127.0) as i8;
-                    out[n + K] = (z.im * scale).clamp(-127.0, 127.0) as i8;
-                }
+                let _ = prev;
             }
-            let _ = prev;
         }
         if dd && rates.len() >= 3 {
             // the drift of this frame: the median of its symbols' (the timing of
@@ -1583,6 +1725,306 @@ impl OfdmDemodulator {
         self.prof.track += t_track.elapsed();
         true
     }
+}
+
+/// Threads that demodulate the data symbols of a coherent frame, this one
+/// among them: one per core, at most 4. MAGICDAB_OFDM_THREADS sets another
+/// number, 1 keeps the symbols on the receiver thread.
+fn ofdm_threads() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    std::env::var("MAGICDAB_OFDM_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(cores.min(4)).max(1)
+}
+
+/// The buffers of one data symbol (symbols_parallel), by FFT bin.
+struct SymBuf {
+    /// The FFT of the symbol (turned by the timing drift).
+    y: Vec<Complex32>,
+    /// The matched filter outputs (the channel estimate taken off), before their phase is turned.
+    c: Vec<Complex32>,
+    /// The differential products with the symbol before, the common phase error taken off.
+    z: Vec<Complex32>,
+}
+
+impl SymBuf {
+    fn new() -> Self {
+        let zero = vec![Complex32::new(0.0, 0.0); T_U];
+        SymBuf { y: zero.clone(), c: zero.clone(), z: zero }
+    }
+}
+
+/// The buffers of one thread (symbols_parallel).
+struct Scratch {
+    fft: Vec<Complex32>,
+    /// The symbol before the first of a share (another thread's), or the
+    /// matched filter outputs of the symbol before, turned.
+    prev: Vec<Complex32>,
+    /// Fourth powers by carrier (span_product).
+    w4: Vec<Complex32>,
+    /// The matched filter outputs of the symbol, turned.
+    rot: Vec<Complex32>,
+    resid: Vec<Complex32>,
+}
+
+impl Scratch {
+    fn new(fft_scratch: usize) -> Self {
+        let zero = Complex32::new(0.0, 0.0);
+        Scratch { fft: vec![zero; fft_scratch], prev: vec![zero; T_U], w4: vec![zero; K], rot: vec![zero; T_U], resid: vec![zero; T_U] }
+    }
+}
+
+/// What the first pass finds of a symbol (sums over its carriers).
+#[derive(Clone, Copy, Default)]
+struct SymSums {
+    /// The timing drift taken off (radians per carrier).
+    applied: f32,
+    /// Fourth powers of the matched filter outputs and their amplitudes.
+    cc4: Complex32,
+    csum: f32,
+    /// Of the differential products (symbols whose bits are wanted).
+    sum_abs: f32,
+    sum_a2: f32,
+    sum_pw: f32,
+    c4: Complex32,
+    /// The span product of the sample clock estimate, when the symbol counts.
+    span: Option<Complex32>,
+}
+
+/// What the pass in order decides for a symbol.
+#[derive(Clone, Copy, Default)]
+struct SymPlan {
+    /// The phase of its matched filter outputs.
+    rot: Complex32,
+    use_coh: bool,
+    trust: f32,
+}
+
+/// The frame's sums over its symbols.
+#[derive(Default)]
+struct SymTotals {
+    detected: usize,
+    sig_power: f64,
+    fic_c4: f32,
+    fic_abs: f32,
+}
+
+/// What the first pass reads (shared by the threads).
+struct PassCtx<'a> {
+    buf: &'a SampleBuffer,
+    fft: &'a dyn Fft<f32>,
+    active: &'a [usize],
+    hest: &'a [Complex32],
+    /// The FFT of the phase reference symbol.
+    prs: &'a [Complex32],
+    base: isize,
+    adv: usize,
+    dd: bool,
+    trate: f32,
+    sro: bool,
+    sro_slope: f32,
+    cpe: bool,
+}
+
+impl PassCtx<'_> {
+    /// The drift since the phase reference symbol, whose timing the frame has.
+    fn applied(&self, l: usize) -> f32 {
+        if self.dd {
+            self.trate * l as f32
+        } else if self.sro {
+            self.sro_slope * l as f32
+        } else {
+            0.0
+        }
+    }
+
+    /// The FFT of data symbol `l`, the drift taken off (as fft_window and the loop of process_frame).
+    fn symbol(&self, l: usize, out: &mut [Complex32], scratch: &mut [Complex32]) {
+        let at = ((T_NULL + l * T_S + T_G - self.adv) as isize + self.base) as usize;
+        out.copy_from_slice(self.buf.slice(at, T_U));
+        self.fft.process_with_scratch(out, scratch);
+        let applied = self.applied(l);
+        if applied != 0.0 {
+            derotate(out, self.active, -applied);
+        }
+    }
+}
+
+/// A thread's share of the first pass: the symbols `items` (from symbol `lo`
+/// on), their buffers from `lo` and their sums.
+struct FirstShare<'a> {
+    items: &'a [(usize, bool)],
+    lo: usize,
+    bufs: &'a mut [SymBuf],
+    scratch: &'a mut Scratch,
+    sums: &'a mut [SymSums],
+}
+
+/// FFTs, matched filters and differential products of a share of the symbols.
+fn first_pass(ctx: &PassCtx, share: FirstShare) {
+    let FirstShare { items, lo, bufs, scratch, sums } = share;
+    for (k, &(l, full)) in items.iter().enumerate() {
+        let i = l - lo;
+        let (before, rest) = bufs.split_at_mut(i);
+        let me = &mut rest[0];
+        ctx.symbol(l, &mut me.y, &mut scratch.fft);
+        let mut r = SymSums { applied: ctx.applied(l), ..Default::default() };
+        for &bin in ctx.active {
+            let c = me.y[bin] * ctx.hest[bin].conj();
+            me.c[bin] = c;
+            let a = c.norm();
+            r.csum += a;
+            if a > 0.0 {
+                let c2 = c * c;
+                r.cc4 += c2 * c2 / (a * a * a);
+            }
+        }
+        if full {
+            // (the symbol before: always one of the frame's, of this share unless it is its first)
+            let yprev: &[Complex32] = if l == 1 {
+                ctx.prs
+            } else if i > 0 {
+                &before[i - 1].y
+            } else {
+                ctx.symbol(l - 1, &mut scratch.prev, &mut scratch.fft);
+                &scratch.prev
+            };
+            for (n, &bin) in ctx.active.iter().enumerate() {
+                let z = me.y[bin] * yprev[bin].conj();
+                me.z[bin] = z;
+                let a = z.norm();
+                r.sum_abs += a;
+                r.sum_a2 += a * a;
+                r.sum_pw += me.y[bin].norm_sqr();
+                let w = if a > 0.0 {
+                    let z2 = z * z;
+                    z2 * z2 / (a * a * a)
+                } else {
+                    Complex32::new(0.0, 0.0)
+                };
+                r.c4 += w;
+                scratch.w4[n] = w;
+            }
+            if ctx.sro && r.c4.norm() > 0.1 * r.sum_abs {
+                r.span = Some(span_product(&scratch.w4));
+            }
+            if ctx.cpe {
+                let delta = (-r.c4).arg() / 4.0;
+                let rot = Complex32::from_polar(1.0, -delta);
+                for &bin in ctx.active {
+                    me.z[bin] *= rot;
+                }
+            }
+        }
+        sums[k] = r;
+    }
+}
+
+/// What the second pass reads (shared by the threads).
+struct BitsCtx<'a> {
+    active: &'a [usize],
+    deinterleave: &'a [(usize, usize)],
+    hest: &'a [Complex32],
+    prs_m: &'a [u8],
+    prs: &'a [Complex32],
+    carrier_power: &'a [f32],
+    noise: Option<&'a [f32]>,
+    s2: f32,
+    dd: bool,
+    bufs: &'a [SymBuf],
+    sums: &'a [SymSums],
+    plans: &'a [SymPlan],
+}
+
+/// A thread's share of the second pass: the symbols `items` (the first one
+/// the `first`th of the frame's), the soft bits of those whose bits are
+/// wanted and their timing measurements.
+struct SecondShare<'a> {
+    items: &'a [(usize, bool)],
+    first: usize,
+    outs: Vec<&'a mut [i8]>,
+    scratch: &'a mut Scratch,
+    measured: &'a mut [Option<f32>],
+}
+
+/// Soft bits and timing measurements of a share of the symbols.
+fn second_pass(ctx: &BitsCtx, share: SecondShare) {
+    let SecondShare { items, first, outs, scratch, measured } = share;
+    let mut outs = outs.into_iter();
+    for (k, &(l, full)) in items.iter().enumerate() {
+        let j = first + k;
+        let plan = ctx.plans[j];
+        let me = &ctx.bufs[l];
+        for &bin in ctx.active {
+            scratch.rot[bin] = me.c[bin] * plan.rot;
+        }
+        if ctx.dd {
+            if let Some(m) = timing_residual(&scratch.rot, ctx.active, &mut scratch.resid) {
+                measured[k] = Some((ctx.sums[j].applied + m) / l as f32);
+            }
+        }
+        if !full {
+            continue;
+        }
+        let out = outs.next().expect("an output for every symbol whose bits are wanted");
+        if plan.use_coh {
+            if l > 1 {
+                // (the symbol before is the one before in the list)
+                let (prev, rot) = (&ctx.bufs[l - 1], ctx.plans[j - 1].rot);
+                for &bin in ctx.active {
+                    scratch.prev[bin] = prev.c[bin] * rot;
+                }
+            }
+            coherent_llr(out, l, ctx.deinterleave, &scratch.rot, &scratch.prev, ctx.prs_m, ctx.noise, ctx.s2, soft_gain() * plan.trust);
+        } else {
+            let yprev = if l == 1 { ctx.prs } else { &ctx.bufs[l - 1].y[..] };
+            let g = soft_gain() * 2.0 / ctx.s2 * plan.trust;
+            differential_llr(out, ctx.deinterleave, &me.z, &me.y, yprev, ctx.hest, ctx.carrier_power, ctx.s2, ctx.sums[j].sum_pw, g);
+        }
+    }
+}
+
+/// Contiguous runs of the symbols with about the same work (one whose bits
+/// are wanted counts twice a phase reference), at most `n`.
+fn split_shares(todo: &[(usize, bool)], n: usize) -> Vec<std::ops::Range<usize>> {
+    let weight = |full: bool| if full { 2 } else { 1 };
+    let total: usize = todo.iter().map(|x| weight(x.1)).sum();
+    let n = n.clamp(1, todo.len().max(1));
+    let mut out = Vec::with_capacity(n);
+    let (mut start, mut acc) = (0, 0);
+    for (i, x) in todo.iter().enumerate() {
+        acc += weight(x.1);
+        if out.len() + 1 < n && acc * n >= total * (out.len() + 1) {
+            out.push(start..i + 1);
+            start = i + 1;
+        }
+    }
+    if start < todo.len() {
+        out.push(start..todo.len());
+    }
+    out
+}
+
+/// The shares on threads of their own for this frame, this one among them;
+/// a thread that cannot start leaves its share to the others.
+fn run_shares<J: Send>(shares: Vec<J>, work: impl Fn(J) + Sync) {
+    if shares.len() <= 1 {
+        shares.into_iter().for_each(work);
+        return;
+    }
+    let n = shares.len();
+    let queue = parking_lot::Mutex::new(shares);
+    let next = || queue.lock().pop();
+    std::thread::scope(|sc| {
+        for _ in 1..n {
+            let _ = std::thread::Builder::new().name("dab-ofdm".into()).stack_size(256 << 10).spawn_scoped(sc, || {
+                while let Some(s) = next() {
+                    work(s);
+                }
+            });
+        }
+        while let Some(s) = next() {
+            work(s);
+        }
+    });
 }
 
 /// Frames after the acquisition before frequency and timing tracking hold
@@ -1785,6 +2227,99 @@ fn carrier_noise() -> bool {
 fn exact_llr() -> bool {
     static V: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     env_or_sensitive("MAGICDAB_EXACTLLR", &V)
+}
+
+/// Soft bits of coherently detected symbol `l`: `ccur` and `cprev` the matched
+/// filter outputs of the symbol and of the one before, their phases turned
+/// (symbol 1: the known phases of the phase reference symbol, `prs_m`); the
+/// noise of every carrier (`noise`) or of the band (`s2`), `g` the scale.
+#[allow(clippy::too_many_arguments)]
+fn coherent_llr(
+    out: &mut [i8],
+    l: usize,
+    deinterleave: &[(usize, usize)],
+    ccur: &[Complex32],
+    cprev: &[Complex32],
+    prs_m: &[u8],
+    noise: Option<&[f32]>,
+    s2: f32,
+    g: f32,
+) {
+    let exact = exact_llr();
+    let comb = |x: f32, y: f32| if exact { max_star(x, y) } else { x.max(y) };
+    let pp = (l - 1) & 1;
+    for &(n, bin) in deinterleave {
+        // log-likelihoods of the phases: the projections times 2 / noise
+        let k = 2.0 / if let Some(cn) = noise { cn[bin] } else { s2 };
+        let cc = ccur[bin];
+        let b = [proj(cc, pp ^ 1), proj(cc, (pp ^ 1) + 2), proj(cc, (pp ^ 1) + 4), proj(cc, (pp ^ 1) + 6)].map(|v| v * k);
+        // log-likelihood of the phase steps of 45, 135, 225 and 315
+        // degrees: summed over the phases of the previous symbol (or
+        // its largest term, MAGICDAB_EXACTLLR=0)
+        let mut step = [f32::NEG_INFINITY; 4];
+        if l == 1 {
+            let i0 = (prs_m[bin] >> 1) as usize;
+            for (di, m) in step.iter_mut().enumerate() {
+                *m = b[(i0 + di) & 3];
+            }
+        } else {
+            let cp = cprev[bin];
+            let a = [proj(cp, pp), proj(cp, pp + 2), proj(cp, pp + 4), proj(cp, pp + 6)].map(|v| v * k);
+            for (i, &ai) in a.iter().enumerate() {
+                for (di, m) in step.iter_mut().enumerate() {
+                    *m = comb(*m, ai + b[(i + di + pp) & 3]);
+                }
+            }
+        }
+        let llr_i = comb(step[0], step[3]) - comb(step[1], step[2]);
+        let llr_q = comb(step[0], step[1]) - comb(step[2], step[3]);
+        out[n] = (llr_i * g).clamp(-127.0, 127.0).round() as i8;
+        out[n + K] = (llr_q * g).clamp(-127.0, 127.0).round() as i8;
+    }
+}
+
+/// Soft bits of a differentially detected symbol (in a coherent frame): `zb`
+/// the differential products of the symbol `ycur` with the one before
+/// `yprev`, `sum_pw` the power of the symbol's carriers, `g` the scale.
+///
+/// Non-coherent detection of the symbol pair (unknown channel phase):
+/// p(Y1, Y2 | D) ~ I0(2 |H| / s^2 * |Y1 + Y2 D*|) with |Y1 + Y2 D*|^2 =
+/// |Y1|^2 + |Y2|^2 + 2 Re(z D*), max-log. The square root makes large noisy
+/// products count less, and the scale matches the coherent LLRs. The signal
+/// power of the symbol is used for all carriers: per carrier estimates are too
+/// noisy at low SNR (and the channel estimate may be broken after a timing jump).
+#[allow(clippy::too_many_arguments)]
+fn differential_llr(
+    out: &mut [i8],
+    deinterleave: &[(usize, usize)],
+    zb: &[Complex32],
+    ycur: &[Complex32],
+    yprev: &[Complex32],
+    hest: &[Complex32],
+    carrier_power: &[f32],
+    s2: f32,
+    sum_pw: f32,
+    g: f32,
+) {
+    let h2 = (sum_pw / K as f32 - s2).max(0.1 * s2);
+    let hmode = hmode();
+    for &(n, bin) in deinterleave {
+        let z = zb[bin];
+        let a = ycur[bin].norm_sqr() + yprev[bin].norm_sqr();
+        let hk = match hmode {
+            1 => (carrier_power[bin] - s2).max(0.1 * s2).sqrt(),
+            2 => hest[bin].norm(),
+            3 => (0.5 * a - s2).max(0.1 * s2).sqrt(),
+            _ => h2.sqrt(),
+        };
+        let g = g * hk;
+        let f = |m: f32| (a + 2.0 * m).max(0.0).sqrt();
+        let (p1, p3, p5, p7) = (proj(z, 1), proj(z, 3), proj(z, 5), proj(z, 7));
+        let llr_i = f(p1.max(p7)) - f(p3.max(p5));
+        let llr_q = f(p1.max(p3)) - f(p5.max(p7));
+        out[n] = (llr_i * g).clamp(-127.0, 127.0).round() as i8;
+        out[n + K] = (llr_q * g).clamp(-127.0, 127.0).round() as i8;
+    }
 }
 
 /// ln(e^a + e^b), with the correction term ln(1 + e^-d) from a table.
@@ -2242,6 +2777,131 @@ mod soft_bit_tests {
             }
             let mer = mer_db(c4, abs);
             assert!((mer - snr_db).abs() < 1.0, "{snr_db} dB: {mer:.1}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+
+    #[test]
+    fn the_shares_cover_every_symbol_once_in_order() {
+        let todo: Vec<(usize, bool)> = (1..L).map(|l| (l, l <= FIC_SYMBOLS || l % 3 != 0)).collect();
+        for n in 1..=6 {
+            let shares = split_shares(&todo, n);
+            assert!(!shares.is_empty() && shares.len() <= n, "{n}: {shares:?}");
+            assert_eq!(shares[0].start, 0);
+            assert_eq!(shares.last().unwrap().end, todo.len());
+            for w in shares.windows(2) {
+                assert_eq!(w[0].end, w[1].start, "{n}: {shares:?}");
+            }
+            // (about the same work each: no share more than twice another)
+            let work = |r: &std::ops::Range<usize>| todo[r.clone()].iter().map(|x| if x.1 { 2 } else { 1 }).sum::<usize>();
+            let (min, max) = shares.iter().map(work).fold((usize::MAX, 0), |(a, b), w| (a.min(w), b.max(w)));
+            assert!(max <= 2 * min + 2, "{n}: {shares:?}");
+        }
+        assert_eq!(split_shares(&todo[..1], 4), vec![0..1]);
+    }
+
+    #[test]
+    fn every_share_is_done_once() {
+        use std::sync::atomic::AtomicUsize;
+        let done: Vec<AtomicUsize> = (0..7).map(|_| AtomicUsize::new(0)).collect();
+        run_shares((0..7).collect::<Vec<usize>>(), |i| {
+            done[i].fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(done.iter().all(|d| d.load(Ordering::Relaxed) == 1));
+    }
+
+    /// Frames of mode I with random DQPSK data and noise (`noise`: its amplitude
+    /// against the signal's 0.5).
+    fn signal(frames: usize, noise: f32) -> Vec<Complex32> {
+        let ifft = FftPlanner::new().plan_fft_inverse(T_U);
+        let active: Vec<usize> = carriers().map(carrier_bin).collect();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        let scale = 0.5 / (K as f32).sqrt();
+        let mut out = Vec::with_capacity(frames * T_F);
+        for _ in 0..frames {
+            out.extend(std::iter::repeat_n(Complex32::new(0.0, 0.0), T_NULL));
+            let mut sym = prs_bins();
+            for l in 0..L {
+                if l > 0 {
+                    for &b in &active {
+                        sym[b] *= Complex32::from_polar(1.0, PI / 4.0 + (rnd() & 3) as f32 * PI / 2.0);
+                    }
+                }
+                let mut t = sym.clone();
+                ifft.process(&mut t);
+                out.extend(t[T_U - T_G..].iter().chain(t.iter()).map(|s| s * scale));
+            }
+        }
+        for s in out.iter_mut() {
+            let n = |r: u32| (r as f32 / (1u32 << 31) as f32 - 0.5) * 2.0 * noise;
+            *s += Complex32::new(n(rnd()), n(rnd()));
+        }
+        out
+    }
+
+    struct Samples(Vec<Complex32>, usize);
+
+    impl SampleSource for Samples {
+        fn read(&mut self, buf: &mut [Complex32]) -> bool {
+            if self.1 + buf.len() > self.0.len() {
+                return false;
+            }
+            buf.copy_from_slice(&self.0[self.1..self.1 + buf.len()]);
+            self.1 += buf.len();
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct Bits(Vec<(Vec<i8>, Vec<i8>)>);
+
+    impl FrameSink for Bits {
+        fn frame(&mut self, frame: &Frame) {
+            self.0.push((frame.fic.clone(), frame.msc.clone()));
+        }
+        fn sync_state(&mut self, _synced: bool, _signal: bool) {}
+    }
+
+    /// The soft bits of every frame and the symbols detected coherently / differentially.
+    fn demodulate(threads: usize, msc: Option<&[(usize, usize)]>, samples: &[Complex32]) -> (Bits, u64, u64) {
+        let mut d = OfdmDemodulator::new();
+        d.threads = threads;
+        if let Some(subchannels) = msc {
+            d.msc_symbols.set(subchannels.iter().copied(), false);
+        }
+        let mut bits = Bits::default();
+        d.run(&mut Samples(samples.to_vec(), 0), &mut bits, &AtomicBool::new(false));
+        (bits, d.coherent_symbols, d.differential_symbols)
+    }
+
+    #[test]
+    fn several_threads_give_the_soft_bits_of_one() {
+        // clean (differential detection of the symbols wins) and noisy (coherent)
+        for (noise, coherent) in [(0.01, false), (0.3, true)] {
+            let samples = signal(8, noise);
+            // every symbol, and only those of two sub-channels (phase references between)
+            for msc in [None, Some(&[(0usize, 54usize), (300, 96)][..])] {
+                let (one, coh, diff) = demodulate(1, msc, &samples);
+                assert!(one.0.len() >= 5, "frames demodulated: {}", one.0.len());
+                assert!(one.0.iter().any(|(fic, _)| fic.iter().any(|&b| b.abs() > 20)), "soft bits with some confidence");
+                // (the frames of coherent detection are the ones that go to the threads)
+                assert!(coh + diff > 100 && (coh > diff) == coherent, "noise {noise}: coherent {coh}, differential {diff}");
+                for threads in [2, 3, 4] {
+                    let (more, ..) = demodulate(threads, msc, &samples);
+                    assert_eq!(one.0.len(), more.0.len());
+                    for (f, (a, b)) in one.0.iter().zip(more.0.iter()).enumerate() {
+                        assert!(a.0 == b.0 && a.1 == b.1, "noise {noise}, {threads} threads, frame {f}: other soft bits");
+                    }
+                }
+            }
         }
     }
 }

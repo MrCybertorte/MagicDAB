@@ -3,7 +3,9 @@
 //! demodulator must give the same checksum (or explain why not), and the
 //! time shows what an optimisation brought.
 //!
-//! usage: ofdmcheck <file.uff|.raw> [seconds]
+//! usage: ofdmcheck <file.uff|.raw> [seconds] [--sensitive]
+//!
+//! MAGICDAB_OFDM_THREADS=1 against more: the same checksum.
 
 use magicdab_dab::ofdm::{Frame, FrameSink, OfdmDemodulator, SampleSource};
 use magicdab_dab::Complex32;
@@ -87,6 +89,9 @@ fn main() {
     f.seek(std::io::SeekFrom::Start(offset)).expect("seek");
     let mut src = File { f, s16, left: (seconds * 2_048_000.0) as u64, buf: Vec::new() };
     let mut sink = Check { hash: 0xcbf29ce484222325, ..Default::default() };
+    if args.iter().any(|a| a == "--sensitive") {
+        magicdab_dab::ofdm::set_sensitive(true);
+    }
     let mut demod = OfdmDemodulator::new();
     let t = Instant::now();
     demod.run(&mut src, &mut sink, &AtomicBool::new(false));
