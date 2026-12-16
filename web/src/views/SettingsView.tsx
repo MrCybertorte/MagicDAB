@@ -438,7 +438,7 @@ function ServerMap() {
         <input type="text" value={f.publicUrl} placeholder={tunnelUrl || 'https://…'} onChange={(e) => setF({ ...f, publicUrl: e.target.value })} />
       </Row>
       <Row label={t('map_url')}>
-        <input type="text" value={f.url} placeholder={status?.defaultMap || 'https://dab.dxserver.eu'} onChange={(e) => setF({ ...f, url: e.target.value })} />
+        <input type="text" value={f.url} placeholder={status?.defaultMap || 'https://map.magicdab.org'} onChange={(e) => setF({ ...f, url: e.target.value })} />
       </Row>
       <Row label={t('map_contact')} hint={t('map_contact_help')}>
         <input type="text" value={f.contact} maxLength={200} placeholder="e-mail, Discord" onChange={(e) => setF({ ...f, contact: e.target.value })} />

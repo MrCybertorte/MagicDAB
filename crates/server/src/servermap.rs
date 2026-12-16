@@ -1,4 +1,4 @@
-//! Public map of MagicDAB servers (https://dab.dxserver.eu): a server its admin lists registers there, keeps
+//! Public map of MagicDAB servers (https://map.magicdab.org, formerly dab.dxserver.eu, whose API still answers): a server its admin lists registers there, keeps
 //! its entry alive with heartbeats and removes it when the listing is
 //! switched off. The requests run on a thread of their own; the radio thread
 //! only hands over snapshots and keeps the entry's token in the settings.
@@ -22,7 +22,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The map of an empty setting (followed, so a later version can move it).
-pub const DEFAULT_URL: &str = "https://dab.dxserver.eu";
+pub const DEFAULT_URL: &str = "https://map.magicdab.org";
+/// Addresses the default map had before (its API still answers there): the same
+/// map, so an entry registered there stays this server's entry.
+const FORMER_URLS: [&str; 1] = ["https://dab.dxserver.eu"];
+
+/// A map address in one form: trimmed, without the slash at the end, empty or a
+/// former address of the default map as the default.
+pub fn canonical_map(u: &str) -> String {
+    let u = u.trim().trim_end_matches('/');
+    if u.is_empty() || FORMER_URLS.iter().any(|f| f.eq_ignore_ascii_case(u)) {
+        DEFAULT_URL.to_string()
+    } else {
+        u.to_string()
+    }
+}
 /// Heartbeats until the map names its own interval.
 const HEARTBEAT: Duration = Duration::from_secs(300);
 const MIN_HEARTBEAT: Duration = Duration::from_secs(60);
@@ -102,7 +116,7 @@ pub fn apply(c: &mut MapConfig, v: &Value) {
     }
     if let Some(u) = v["url"].as_str() {
         let u = u.trim().trim_end_matches('/');
-        c.url = if u == DEFAULT_URL { String::new() } else { u.to_string() };
+        c.url = if canonical_map(u) == DEFAULT_URL { String::new() } else { u.to_string() };
     }
     if let Some(u) = v["publicUrl"].as_str() {
         c.public_url = u.trim().trim_end_matches('/').to_string();
@@ -133,10 +147,7 @@ pub struct Target {
 impl Target {
     pub fn from_settings(s: &Settings) -> Target {
         let c = &s.server_map;
-        let map = match c.url.trim().trim_end_matches('/') {
-            "" => DEFAULT_URL.to_string(),
-            u => u.to_string(),
-        };
+        let map = canonical_map(&c.url);
         let own = c.public_url.trim().trim_end_matches('/');
         let tunnel = s.tunnel.enabled.then(|| s.tunnel.url()).flatten();
         let url = if own.is_empty() { tunnel } else { Some(own.to_string()) };
@@ -1277,7 +1288,7 @@ impl ServerMap {
     /// The entry id `/static_data` shows (the map checks the address with it).
     pub fn listed_id(s: &Settings) -> Option<String> {
         let map = Target::from_settings(s).map;
-        s.server_map.entry.as_ref().filter(|e| s.server_map.enabled && e.map == map).map(|e| e.id.clone())
+        s.server_map.entry.as_ref().filter(|e| s.server_map.enabled && canonical_map(&e.map) == map).map(|e| e.id.clone())
     }
 }
 
@@ -1333,7 +1344,7 @@ impl Worker {
             }
             let held = match &self.entry {
                 None => Held::None,
-                Some(e) if e.map == self.target.map => Held::Here,
+                Some(e) if canonical_map(&e.map) == self.target.map => Held::Here,
                 Some(_) => Held::Elsewhere,
             };
             let key = snapshot.as_ref().map(|s| key(&self.target, s));
@@ -2047,6 +2058,20 @@ mod tests {
         assert_eq!((t.url.as_deref(), t.problem), (Some("http://203.0.113.7:8080"), None));
         s.server_map.enabled = false;
         assert!(!Target::from_settings(&s).listed());
+    }
+
+    #[test]
+    fn the_former_address_of_the_map_is_the_same_map() {
+        assert_eq!(canonical_map("https://dab.dxserver.eu/"), DEFAULT_URL);
+        assert_eq!(canonical_map(""), DEFAULT_URL);
+        assert_eq!(canonical_map(" https://my.map.example/ "), "https://my.map.example");
+        // an entry registered at the former address stays this server's
+        let mut s = Settings::default();
+        s.server_map.enabled = true;
+        s.server_map.entry = Some(Entry { map: "https://dab.dxserver.eu".into(), id: "abc".into(), token: "t".into() });
+        assert_eq!(ServerMap::listed_id(&s).as_deref(), Some("abc"));
+        s.server_map.url = "https://dab.dxserver.eu".into();
+        assert_eq!(Target::from_settings(&s).map, DEFAULT_URL);
     }
 
     #[test]
