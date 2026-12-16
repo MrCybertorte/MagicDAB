@@ -27,6 +27,10 @@ const MISS: i64 = DAY;
 const KEEP: i64 = 60 * DAY;
 /// The sources (attribution) are asked again after a day.
 const SOURCES_FRESH: i64 = DAY;
+/// The answers' shape the cache holds: a cache of an older one is asked anew (2: the sites'
+/// pages at their source, `url`; 16.12 a cache from 12.12 kept RadioPolska sites without
+/// links for its 7 days).
+const CACHE_VERSION: u32 = 2;
 /// The map answers at most this much in one request.
 const MAX_ENSEMBLES: usize = 16;
 const MAX_CODES: usize = 24;
@@ -81,6 +85,7 @@ struct Entry {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Cache {
+    version: u32,
     /// "E2|3C9A|8|5" (ECC, EId, main, sub)
     codes: BTreeMap<String, Entry>,
     sources: Vec<Source>,
@@ -119,6 +124,17 @@ fn file(dir: &Path) -> PathBuf {
     dir.join("txdb-remote.json")
 }
 
+/// A cache of an older answer shape: every code is asked anew, its transmitters shown until then.
+fn stale_if_old(cache: &mut Cache, t: i64) {
+    if cache.version >= CACHE_VERSION {
+        return;
+    }
+    for e in cache.codes.values_mut() {
+        e.at = e.at.min(t - FRESH);
+    }
+    cache.version = CACHE_VERSION;
+}
+
 fn fresh(e: &Entry, t: i64) -> bool {
     t - e.at < if e.txs.is_empty() { MISS } else { FRESH }
 }
@@ -133,6 +149,7 @@ impl Remote {
         let mut cache: Cache = std::fs::read_to_string(file(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let t = now();
         cache.codes.retain(|_, e| t - e.at <= KEEP);
+        stale_if_old(&mut cache, t);
         let shared = Arc::new(Mutex::new(Shared { cache, ..Default::default() }));
         let (wake, woken) = crossbeam_channel::bounded(1);
         let install = crate::servermap::Identity::load(dir).uuid;
@@ -504,5 +521,23 @@ mod tests {
             {"name": "no id"}]})).unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].licence_url, "https://creativecommons.org/licenses/by/4.0/");
+    }
+
+    #[test]
+    fn a_cache_of_an_older_shape_is_asked_anew_but_kept() {
+        let t = now();
+        // (a file from before the version: version 0)
+        let mut c: Cache = serde_json::from_str(r#"{"codes": {}, "sources": [], "sources_at": 0}"#).unwrap();
+        assert_eq!(c.version, 0);
+        c.codes.insert("E2|5D27|4|1".into(), Entry { at: t - 3600, txs: vec![RemoteTx::default()] });
+        assert!(fresh(&c.codes["E2|5D27|4|1"], t));
+        stale_if_old(&mut c, t);
+        assert_eq!(c.version, CACHE_VERSION);
+        assert!(!fresh(&c.codes["E2|5D27|4|1"], t));
+        assert_eq!(c.codes.len(), 1);
+        // (a cache of this shape stays as it is)
+        c.codes.get_mut("E2|5D27|4|1").unwrap().at = t - 3600;
+        stale_if_old(&mut c, t);
+        assert!(fresh(&c.codes["E2|5D27|4|1"], t));
     }
 }
