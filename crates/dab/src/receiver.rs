@@ -429,6 +429,12 @@ impl SampleSource for QueueSource {
 /// Frames (96 ms) in one value of the SNR shown: about a second, so that it
 /// stands still long enough to be read.
 const SHOWN_FRAMES: u32 = 10;
+/// The SNR shown goes no lower: under it the signal does not decode and the
+/// measurement is no longer one (2026-12-16, noise added to recordings to a
+/// known SNR: the shown one within 0.5 dB from 20 dB down to 0, within 0.6
+/// dB down to -4; FIC blocks lost: 0 dB 75 %, -2 dB 97 to 100 %). Before,
+/// 0: a multiplex identified at -2 dB said 0.0 dB.
+const SNR_FLOOR_DB: f32 = -5.0;
 /// Frames in the first value after a synchronisation.
 const SHOWN_FIRST: u32 = 3;
 
@@ -1502,8 +1508,8 @@ impl FrameSink for Core {
         sh.n += 1;
         if (sh.first && sh.n >= SHOWN_FIRST) || sh.n >= SHOWN_FRAMES {
             let n = sh.n as f32;
-            self.signal.snr = (sh.snr / n).max(0.0);
-            self.signal.snr_null = (sh.null / n).max(0.0);
+            self.signal.snr = (sh.snr / n).max(SNR_FLOOR_DB);
+            self.signal.snr_null = (sh.null / n).max(SNR_FLOOR_DB);
             self.signal.mer = (sh.mer / n).max(0.0);
             self.shown = Some(Shown::default());
         }

@@ -397,7 +397,7 @@ impl Radio {
                             .as_array()
                             .map(|a| a.iter().filter_map(|c| c.as_str().map(|s| s.to_string())).collect())
                             .unwrap_or_default();
-                        let dx = DxScan { mode, cycle: 0, cycles, tii: HashMap::new(), snr: 0.0 };
+                        let dx = DxScan { mode, cycle: 0, cycles, tii: HashMap::new(), snr: f32::NEG_INFINITY };
                         let only = self.only_channels(client);
                         let limited = !only.is_empty();
                         if !self.start_scan_with(false, Some(dx), Some(channels), only) {

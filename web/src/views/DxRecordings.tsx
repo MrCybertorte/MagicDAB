@@ -200,7 +200,7 @@ export default function DxRecordings() {
                         })}
                     </div>
                   </td>
-                  <td>{r.snr ? `${r.snr.toFixed(1)} dB` : ''}</td>
+                  <td>{r.snr != null ? `${r.snr.toFixed(1)} dB` : ''}</td>
                   <td>{formatDuration(r.duration)}</td>
                   <td>{mb(r.size)} MB</td>
                   <td style={{ whiteSpace: 'nowrap' }}>

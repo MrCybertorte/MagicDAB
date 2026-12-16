@@ -422,7 +422,7 @@ impl Radio {
             // (what the channel gave: the strong locals are left out of later passes)
             if let Some(s) = self.scan.as_ref() {
                 let best = match s.dx.as_ref() {
-                    Some(dx) if self.ensemble.eid.is_some() => dx.snr,
+                    Some(dx) if self.ensemble.eid.is_some() && dx.snr.is_finite() => dx.snr,
                     Some(_) => 0.0,
                     None => s.found_here.iter().filter_map(|f| f["snr"].as_f64()).fold(0.0, f64::max) as f32,
                 };
@@ -442,7 +442,7 @@ impl Radio {
             scan.tii_results = 0;
             if let Some(dx) = scan.dx.as_mut() {
                 dx.tii.clear();
-                dx.snr = 0.0;
+                dx.snr = f32::NEG_INFINITY;
             }
             if scan.index >= scan.channels.len() {
                 let again = match scan.dx.as_mut() {
@@ -591,7 +591,7 @@ impl Radio {
             eid,
             label: ens.label.as_ref().map(|l| l.text.clone()).unwrap_or_default(),
             services: ens.services.values().filter(|s| s.is_audio()).count(),
-            snr: r1(dx.snr),
+            snr: if dx.snr.is_finite() { r1(dx.snr) } else { 0.0 },
             main: None,
             sub: None,
             level: None,
