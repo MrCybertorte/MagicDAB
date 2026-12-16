@@ -4584,6 +4584,13 @@ table.table {
     white-space: nowrap;
     overflow: hidden;
   }
+  .mp-listeners {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 6px;
+  }
   .mp-dls {
     overflow: hidden;
     text-overflow: ellipsis;

@@ -342,6 +342,8 @@ function MiniPlayer() {
   const lvl = barsOf(signal, svc?.protection)
   const playback = useStore((s) => !!s.state?.playbackInfo)
   const followed = useStore(followedLabel)
+  // (the phone has no status bar: who else listens, before tuning elsewhere)
+  const listeners = useStore((s) => s.listeners)
   return (
     <div className={'miniplayer' + (playback ? ' playback' : '')}>
       <button className="mp-main" onClick={() => set({ view: 'service' })}>
@@ -352,6 +354,13 @@ function MiniPlayer() {
             {playback && <History size={13} className="pb-mark" />}
             <SignalMark signal={signal} level={lvl} />
             {signalText(signal, t)}
+            {listeners > 0 && (
+              <span className="mp-listeners" title={t('listeners')}>
+                <Users size={13} />
+                <span className="sr-only">{t('listeners')}: </span>
+                {listeners}
+              </span>
+            )}
             {dls ? <span className="mp-dls">{dls}</span> : null}
           </span>
         </span>

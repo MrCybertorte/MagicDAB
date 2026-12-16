@@ -580,13 +580,16 @@ function ServicePanel({ svc }: { svc?: Service }) {
       <JournalineCard svc={svc} />
       {!dls?.text && !(useRadioDns && data?.visText) && <div className="dls empty" />}
       {mobile ? (
-        (fields.some(([, v]) => v) || hasLinking) && (
-          <details className="sp-details">
-            <summary>{t('details')}</summary>
-            {dlPlus}
-            <LinkingInfo linking={svc.linking} cacheTime={cacheTime} />
-          </details>
-        )
+        // (DL Plus in sight as on a computer: under Details nobody found it)
+        <>
+          {dlPlus}
+          {hasLinking && (
+            <details className="sp-details">
+              <summary>{t('details')}</summary>
+              <LinkingInfo linking={svc.linking} cacheTime={cacheTime} />
+            </details>
+          )}
+        </>
       ) : (
         <>
           {dlPlus}
