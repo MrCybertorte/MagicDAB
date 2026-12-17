@@ -235,6 +235,9 @@ function handleText(m: any) {
     case 'tii':
       st.set({ tii: m })
       break
+    case 'heardTx':
+      st.set({ heardTx: { rows: m.rows, offset: m.now - Date.now() / 1000 } })
+      break
     case 'follow':
       st.set({ follow: m })
       break

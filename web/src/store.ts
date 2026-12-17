@@ -1,7 +1,7 @@
 import type { ApkProgressState } from './components/ApkProgress'
 import { useCallback } from 'react'
 import { create } from 'zustand'
-import type { AnnLogEntry, AudioFormat, AudioStats, ChangeEvent, DxHidden, DxResult, Dls, Ensemble, EnsembleEntry, Hello, LogLine, LogoVariant, RadioState, ServiceText, Signal, Slide, SpiDoc, SpiIssue, TiiState,
+import type { AnnLogEntry, AudioFormat, AudioStats, ChangeEvent, DxHidden, DxResult, Dls, Ensemble, EnsembleEntry, Hello, LogLine, LogoVariant, RadioState, ServiceText, Signal, Slide, SpiDoc, SpiIssue, TiiState, HeardTx,
   FollowState, DataProgress, FmState, LinkingState, LinkInfo, Listener, ApiToken, MonitorData, Stats, StatsPoint, DxRecState, JmlObject, TrafficEvent } from './types'
 import { androidApp, toHost } from './desktop'
 
@@ -201,6 +201,8 @@ export interface Store {
   serviceList: EnsembleEntry[]
   time: { utc: number | null; lto: number; at: number }
   tii: TiiState | null
+  /** the transmitters this receiver heard, and the server's clock less this one's (s) */
+  heardTx: { rows: HeardTx[]; offset: number } | null
   follow: FollowState | null
   tiiPairs: number[]
   admin: boolean
@@ -379,6 +381,7 @@ export const useStore = create<Store>((set, get) => ({
   serviceList: [],
   time: { utc: null, lto: 0, at: 0 },
   tii: null,
+  heardTx: null,
   follow: null,
   tiiPairs: [],
   admin: false,

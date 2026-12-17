@@ -619,6 +619,21 @@ export interface Transmitter {
   url?: string
 }
 
+/** A transmitter this receiver heard: a TII code of the station list, kept 30 days
+ * (TII view, History; server radio/outgoing.rs heard_tx_json). */
+export interface HeardTx {
+  channel: string
+  frequency: number
+  eid: string
+  label: string
+  code: string
+  /** Unix time it was last heard */
+  heard: number
+  tx: Transmitter | null
+  distance: number | null
+  azimuth: number | null
+}
+
 /** A source of the MagicDAB list's data, as its attribution is shown. */
 export interface TxSource {
   id: string

@@ -853,6 +853,10 @@ impl Radio {
                     self.hub.send(client, binary(BIN_IMAGE, &h, &data));
                 }
             }
+            // the transmitters this receiver heard (TII view, History)
+            "getHeardTx" => {
+                self.hub.send(client, text(&self.heard_tx_json(client)));
+            }
             "getSpiDocs" => {
                 self.hub.send(client, text(&self.spi.docs_json()));
             }

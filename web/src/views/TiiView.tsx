@@ -4,7 +4,8 @@ import { Eye, X } from 'lucide-react'
 import { useStore } from '../store'
 import { useT } from '../i18n'
 import { ViewHeader, esc, safeUrl } from '../components/common'
-import { kw, mhz } from '../util'
+import { ago, kw, mhz } from '../util'
+import { send } from '../ws'
 import type { TiiCode } from '../types'
 
 // A transmitter's own signal: the SNR the server measures on its TII carriers
@@ -33,6 +34,47 @@ function levelColor(est: number | null) {
   if (est < 7) return cssColor('--sig-low', '#ef4f5f')
   if (est < 10) return cssColor('--sig-mid', '#f5a524')
   return cssColor('--sig-good', '#22b37a')
+}
+
+// The base maps, the same in both tabs: the plain one by default (the
+// topographic one is busy), the topographic and a dark one to choose (the
+// plain one with its colours turned, as map.magicdab.org has it: no other
+// source of tiles); the choice kept.
+const OSM_ATTR = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+function baseMaps(m: L.Map, t: (k: string) => string): Record<string, L.TileLayer> {
+  const osm = (dark: boolean) =>
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 18,
+      // OSM blocks tiles sent without a Referer; set on each tile so that a proxy's
+      // Referrer-Policy (e.g. same-origin from nginx) cannot strip it
+      referrerPolicy: 'strict-origin-when-cross-origin',
+      attribution: OSM_ATTR,
+      ...(dark ? { className: 'tiles-dark' } : {}),
+    })
+  const layers: Record<string, L.TileLayer> = {
+    topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+      maxZoom: 17,
+      attribution: `${OSM_ATTR}, SRTM | © <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)`,
+    }),
+    plain: osm(false),
+    dark: osm(true),
+  }
+  let chosen = 'plain'
+  try {
+    chosen = localStorage.getItem('magicdab-tii-map') || 'plain'
+  } catch {
+    // (no stored choice)
+  }
+  ;(layers[chosen] ?? layers.plain).addTo(m)
+  m.on('baselayerchange', (e: L.LayersControlEvent) => {
+    const key = Object.keys(layers).find((k) => layers[k] === e.layer)
+    try {
+      if (key) localStorage.setItem('magicdab-tii-map', key)
+    } catch {
+      // (not kept)
+    }
+  })
+  return { [t('tii_map_topo')]: layers.topo, [t('tii_map_plain')]: layers.plain, [t('tii_map_dark')]: layers.dark }
 }
 
 interface Row {
@@ -89,7 +131,7 @@ function TiiPlot({ pairs }: { pairs: number[] }) {
   return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />
 }
 
-export default function TiiView() {
+function TiiNow() {
   const t = useT()
   const tii = useStore((s) => s.tii)
   // (the multiplex' SNR: each transmitter's signal is it plus its TII level)
@@ -202,26 +244,7 @@ export default function TiiView() {
     if (!mapDiv.current || map.current) return
     const loc = hello?.location
     const m = L.map(mapDiv.current, { zoomControl: true, attributionControl: true }).setView(loc ? [loc.lat, loc.lon] : [50.0, 19.0], loc ? 8 : 6)
-    // the plain map by default (the topographic one is busy), the topographic to choose
-    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 18,
-      // OSM blocks tiles sent without a Referer; set on each tile so that a proxy's
-      // Referrer-Policy (e.g. same-origin from nginx) cannot strip it
-      referrerPolicy: 'strict-origin-when-cross-origin',
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    })
-    const topo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-      maxZoom: 17,
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | © <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
-    })
-    const base: Record<string, L.TileLayer> = { [t('tii_map_topo')]: topo, [t('tii_map_plain')]: osm }
-    let chosen = 'plain'
-    try {
-      chosen = localStorage.getItem('magicdab-tii-map') || 'plain'
-    } catch {
-      // (no stored choice)
-    }
-    ;(chosen === 'plain' ? osm : topo).addTo(m)
+    const base = baseMaps(m, t)
     // the transmitters not heard now: hidden until the listener shows them
     const off = L.layerGroup()
     let hide = true
@@ -233,13 +256,6 @@ export default function TiiView() {
     if (!hide) off.addTo(m)
     // (top left under the zoom: the right side holds the transmitters' panel)
     L.control.layers(base, { [t('tii_unheard')]: off }, { position: 'topleft' }).addTo(m)
-    m.on('baselayerchange', (e: L.LayersControlEvent) => {
-      try {
-        localStorage.setItem('magicdab-tii-map', e.layer === osm ? 'plain' : 'topo')
-      } catch {
-        // (not kept)
-      }
-    })
     const keep = (v: string) => () => {
       try {
         localStorage.setItem('magicdab-tii-unheard', v)
@@ -356,7 +372,6 @@ export default function TiiView() {
 
   return (
     <>
-      <ViewHeader />
       <div className="tii-view" ref={viewDiv}>
         <div className="tii-map" ref={mapDiv} />
         {(noDb || !hello?.location) && <div className="tii-msg">{noDb ? t('tii_no_db') : t('tii_no_location')}</div>}
@@ -491,6 +506,252 @@ export default function TiiView() {
           <TiiPlot pairs={pairs} />
         </div>
       </div>
+    </>
+  )
+}
+
+// The transmitters this receiver heard (the TII codes of the station list,
+// kept 30 days by the server), by when it last heard them; lines from the
+// receiver to them in the colour of how long ago: the last hour, the last day,
+// before.
+const WINDOWS: [number, string][] = [
+  [6 * 3600, 'dur_6h'],
+  [24 * 3600, 'dur_24h'],
+  [3 * 86400, 'dur_3d'],
+  [7 * 86400, 'dur_7d'],
+  [30 * 86400, 'dur_30d'],
+]
+function ageColor(age: number) {
+  if (age <= 3600) return cssColor('--sig-good', '#22b37a')
+  if (age <= 86400) return cssColor('--sig-mid', '#f5a524')
+  return '#7d8ba3'
+}
+
+interface HeardRow {
+  key: string
+  channel: string
+  label: string
+  code: string
+  heard: number
+  location: string
+  url: string | null
+  lat: number | null
+  lon: number | null
+  distance: number | null
+  azimuth: number | null
+}
+
+function TiiHistory() {
+  const t = useT()
+  const hello = useStore((s) => s.hello)
+  const heard = useStore((s) => s.heardTx)
+  const list = useStore((s) => s.serviceList)
+  const mapDiv = useRef<HTMLDivElement>(null)
+  const map = useRef<L.Map | null>(null)
+  const layer = useRef<L.LayerGroup | null>(null)
+  const fitted = useRef('')
+  const [selected, setSelected] = useState<string | null>(null)
+  const [sortKey, setSortKey] = useState<'heard' | 'distance' | 'channel'>('heard')
+  const [win, setWin] = useState<number>(() => {
+    const v = Number(localStorage.getItem('magicdab.tiiHistoryWindow'))
+    return WINDOWS.some(([w]) => w === v) ? v : 7 * 86400
+  })
+  useEffect(() => localStorage.setItem('magicdab.tiiHistoryWindow', String(win)), [win])
+  // the list over the map can be put away (the map itself), back from a chip
+  const [listOff, setListOff] = useState(() => localStorage.getItem('magicdab.tiiHistoryList') === 'off')
+  useEffect(() => localStorage.setItem('magicdab.tiiHistoryList', listOff ? 'off' : 'on'), [listOff])
+  // (the ages move on: a new look every half a minute)
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const id = setInterval(() => setTick((n) => n + 1), 30000)
+    return () => clearInterval(id)
+  }, [])
+  // asked again when the station list changes (a code heard or forgotten), a little after
+  useEffect(() => {
+    const id = setTimeout(() => send({ type: 'getHeardTx' }), heard ? 3000 : 0)
+    return () => clearTimeout(id)
+  }, [list])
+
+  const now = Date.now() / 1000 + (heard?.offset ?? 0)
+  const noDb = (hello?.txdb.count ?? 0) === 0 && !hello?.txdb.remote
+  const rows: HeardRow[] = useMemo(() => {
+    const out: HeardRow[] = (heard?.rows ?? [])
+      .filter((r) => now - r.heard <= win)
+      .map((r) => ({
+        key: `${r.channel} ${r.eid} ${r.code}`,
+        channel: r.channel,
+        label: r.label,
+        code: r.code,
+        heard: r.heard,
+        location: r.tx?.location ?? '',
+        url: safeUrl(r.tx?.url) ?? null,
+        lat: r.tx?.lat ?? null,
+        lon: r.tx?.lon ?? null,
+        distance: r.distance,
+        azimuth: r.azimuth,
+      }))
+    return out.sort((a, b) => {
+      if (sortKey === 'distance') return (a.distance ?? 1e9) - (b.distance ?? 1e9)
+      if (sortKey === 'channel') return a.channel.localeCompare(b.channel, undefined, { numeric: true }) || a.code.localeCompare(b.code, undefined, { numeric: true })
+      return b.heard - a.heard
+    })
+  }, [heard, win, sortKey, tick])
+
+  // map setup
+  useEffect(() => {
+    if (!mapDiv.current || map.current) return
+    const loc = hello?.location
+    const m = L.map(mapDiv.current, { zoomControl: true, attributionControl: true }).setView(loc ? [loc.lat, loc.lon] : [50.0, 19.0], loc ? 7 : 5)
+    L.control.layers(baseMaps(m, t), {}, { position: 'topleft' }).addTo(m)
+    layer.current = L.layerGroup().addTo(m)
+    map.current = m
+    setTimeout(() => m.invalidateSize(), 50)
+    return () => {
+      m.remove()
+      map.current = null
+    }
+  }, [hello?.location])
+
+  // the sites (one marker for the codes of a site on several multiplexes), the lines to them
+  useEffect(() => {
+    const m = map.current
+    const lg = layer.current
+    if (!m || !lg) return
+    lg.clearLayers()
+    const loc = hello?.location
+    const pts: L.LatLngExpression[] = []
+    if (loc) pts.push([loc.lat, loc.lon])
+    const sites = new Map<string, HeardRow[]>()
+    for (const r of rows) {
+      if (r.lat === null || r.lon === null) continue
+      const k = `${r.lat.toFixed(4)} ${r.lon.toFixed(4)}`
+      sites.set(k, [...(sites.get(k) ?? []), r])
+    }
+    const sel = rows.find((r) => r.key === selected)
+    // (the oldest drawn first: the fresh ones on top)
+    const ordered = [...sites.values()].sort((a, b) => Math.max(...a.map((r) => r.heard)) - Math.max(...b.map((r) => r.heard)))
+    for (const site of ordered) {
+      const { lat, lon } = site[0] as { lat: number; lon: number }
+      const color = ageColor(now - Math.max(...site.map((r) => r.heard)))
+      const on = !!sel && site.includes(sel)
+      if (loc) {
+        L.polyline(
+          [
+            [loc.lat, loc.lon],
+            [lat, lon],
+          ],
+          { color, weight: on ? 4 : 2, opacity: on ? 0.95 : 0.7, interactive: false },
+        ).addTo(lg)
+      }
+      const tip = [`<b>${esc(site[0].location)}</b>`, ...site.map((r) => `${esc(r.channel)} ${esc(r.label)} ${esc(r.code)}<br>${esc(t('tii_heard_ago').replace('{t}', ago(r.heard - (heard?.offset ?? 0))))}`)].join('<br>')
+      L.circleMarker([lat, lon], { radius: on ? 8 : 6, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 1 })
+        .bindTooltip(tip)
+        .on('click', () => setSelected(site[0].key))
+        .addTo(lg)
+      pts.push([lat, lon])
+    }
+    if (loc) {
+      L.circleMarker([loc.lat, loc.lon], { radius: 7, color: '#ffffff', fillColor: '#6d3fd8', fillOpacity: 1, weight: 3 }).addTo(lg)
+    }
+    const key = `${win} ${sites.size}`
+    if (pts.length > 1 && fitted.current !== key) {
+      fitted.current = key
+      m.fitBounds(L.latLngBounds(pts), { padding: [60, 60], maxZoom: 9 })
+    }
+  }, [rows, selected, hello?.location])
+
+  return (
+    <div className="tii-view tii-history">
+      <div className="tii-map" ref={mapDiv} />
+      {(noDb || !hello?.location) && <div className="tii-msg">{noDb ? t('tii_no_db') : t('tii_no_location')}</div>}
+      <div className="tii-chips" title={t('tii_history_hint')}>
+        {WINDOWS.map(([w, k]) => (
+          <button key={w} className={'chip' + (w === win ? ' on' : '')} onClick={() => setWin(w)}>
+            {t(k)}
+          </button>
+        ))}
+        {listOff && (
+          <button className="chip" onClick={() => setListOff(false)} title={t('tii_show_table')}>
+            <Eye size={13} /> {t('transmitters')} ({rows.length})
+          </button>
+        )}
+      </div>
+      <div className="tii-legend">
+        <i style={{ background: ageColor(0) }} /> {t('dur_1h')} <i style={{ background: ageColor(7200) }} /> {t('dur_24h')} <i style={{ background: ageColor(2 * 86400) }} /> {t('tii_older')}
+      </div>
+      {!listOff && (
+        <button className="icon-btn tii-hide tii-hide-table" onClick={() => setListOff(true)} title={t('panel_hide')} aria-label={t('panel_hide')}>
+          <X size={14} />
+        </button>
+      )}
+      <div className="tii-table" hidden={listOff}>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th onClick={() => setSortKey('channel')}>{t('ensemble')}</th>
+                <th>{t('code')}</th>
+                <th onClick={() => setSortKey('heard')}>{t('tii_heard')} ▾</th>
+                <th>{t('location')}</th>
+                <th onClick={() => setSortKey('distance')}>{t('distance')}</th>
+                <th>{t('azimuth')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 && heard && (
+                <tr>
+                  <td colSpan={6} className="hint">
+                    {t('tii_history_none')}
+                  </td>
+                </tr>
+              )}
+              {rows.map((r) => (
+                <tr key={r.key} className={selected === r.key ? 'sel' : ''} onClick={() => setSelected(r.key)}>
+                  <td>
+                    {r.channel} {r.label}
+                  </td>
+                  <td>{r.code}</td>
+                  <td>
+                    <span style={{ color: ageColor(now - r.heard) }}>●</span> {t('tii_ago').replace('{t}', ago(r.heard - (heard?.offset ?? 0)))}
+                  </td>
+                  <td className="tii-loc" title={r.location}>
+                    {r.url ? (
+                      <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+                        {r.location}
+                      </a>
+                    ) : (
+                      r.location || <span className="hint">{t('tii_not_listed')}</span>
+                    )}
+                  </td>
+                  <td>{r.distance !== null ? `${r.distance.toFixed(0)} km` : ''}</td>
+                  <td>{r.azimuth !== null ? `${r.azimuth.toFixed(0)}°` : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** TII: the transmitters of the multiplex now, and those this receiver heard. */
+export default function TiiView() {
+  const t = useT()
+  const [tab, setTab] = useState<'now' | 'history'>(() => (localStorage.getItem('magicdab.tiiTab') === 'history' ? 'history' : 'now'))
+  useEffect(() => localStorage.setItem('magicdab.tiiTab', tab), [tab])
+  return (
+    <>
+      <ViewHeader />
+      <div className="settings-tabs">
+        <button className={'tab' + (tab === 'now' ? ' active' : '')} onClick={() => setTab('now')}>
+          {t('tii_now')}
+        </button>
+        <button className={'tab' + (tab === 'history' ? ' active' : '')} onClick={() => setTab('history')}>
+          {t('tii_history')}
+        </button>
+      </div>
+      {tab === 'now' ? <TiiNow /> : <TiiHistory />}
     </>
   )
 }

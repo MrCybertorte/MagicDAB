@@ -285,6 +285,43 @@ impl Radio {
         json!({"type": "serviceList", "ensembles": self.service_list.ensembles})
     }
 
+    /// The transmitters this receiver heard (the TII codes of the station list,
+    /// kept 30 days, each with when it was last heard), with their sites from
+    /// the transmitter list and the distance from the receiver: the admin's
+    /// own location, the public one (or none) for the others.
+    pub(super) fn heard_tx_json(&self, client: u64) -> Value {
+        let loc = if self.hub.is_admin(client) { self.settings.location.clone() } else { self.settings.public_location() };
+        let near = loc.as_ref().map(|l| (l.lat, l.lon));
+        let mut rows = Vec::new();
+        for e in &self.service_list.ensembles {
+            for code in &e.tii {
+                let Some((main, sub)) = code.split_once('-').and_then(|(m, s)| Some((m.parse::<u8>().ok()?, s.parse::<u8>().ok()?))) else {
+                    continue;
+                };
+                let tx = self.txdb.find(e.eid, (e.ecc != 0).then_some(e.ecc), main, sub, e.frequency, near);
+                let (distance, azimuth) = match (&loc, tx) {
+                    (Some(l), Some(t)) => {
+                        let (d, a) = crate::txdb::distance_azimuth(l.lat, l.lon, t.lat, t.lon);
+                        (Some((d * 10.0).round() / 10.0), Some((a * 10.0).round() / 10.0))
+                    }
+                    _ => (None, None),
+                };
+                rows.push(json!({
+                    "channel": e.channel,
+                    "frequency": e.frequency,
+                    "eid": format!("{:04X}", e.eid),
+                    "label": e.label,
+                    "code": code,
+                    "heard": e.tii_heard.get(code).copied().unwrap_or(e.last_seen),
+                    "tx": tx,
+                    "distance": distance,
+                    "azimuth": azimuth,
+                }));
+            }
+        }
+        json!({"type": "heardTx", "rows": rows, "now": crate::servicelist::now()})
+    }
+
     /// The SoapySDR receivers found, the one in use first when the search
     /// does not find it again (an Airspy's driver lists only receivers it
     /// can open, so not the one open).

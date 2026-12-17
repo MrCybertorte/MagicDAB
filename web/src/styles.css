@@ -2681,6 +2681,44 @@ table.table {
   box-shadow: var(--shadow);
 }
 
+/* the dark base map: the plain one with its colours turned (as on map.magicdab.org) */
+.tiles-dark {
+  filter: invert(1) hue-rotate(180deg) brightness(0.72) contrast(1.05) saturate(0.5);
+}
+.tii-chips .chip.on {
+  background: var(--accent);
+  color: #fff;
+}
+.tii-history .tii-table {
+  max-width: 58%;
+}
+.tii-history .tii-loc {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* (the colours of the lines: how long ago a transmitter was heard) */
+.tii-legend {
+  position: absolute;
+  left: 10px;
+  bottom: calc(var(--tii-attr-h, 18px) + 6px);
+  z-index: 500;
+  padding: 3px 10px 3px 4px;
+  font-size: 12px;
+  background: var(--bg-light);
+  box-shadow: var(--shadow);
+  border-radius: 4px;
+}
+.tii-legend i {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
 .tii-plot {
   position: absolute;
   left: 50px;
