@@ -121,6 +121,15 @@ pub struct FigParser {
     gone: HashSet<u32>,
     /// Another EId seen once (taken over when seen again).
     pending_eid: Option<u16>,
+    /// The EIds of the last FIG 0/0 and the countries (LTO, ECC, table) of
+    /// the last FIG 0/9: a first EId and any other country are taken when
+    /// they came twice of them. A corrupted FIB passing its CRC (one in 65536,
+    /// more with FIBs added up on a weak multiplex) brings a made-up one, and
+    /// a scan that leaves the channel soon after keeps it: another multiplex
+    /// or country on the map. Not "twice in a row": two multiplexes on the
+    /// channel take turns.
+    recent_eids: std::collections::VecDeque<u16>,
+    recent_ecc: std::collections::VecDeque<(i8, u8, u8)>,
     /// The EIds of FIG 0/0 in received FIBs (not recovered) of about the last
     /// `COCHANNEL_FIBS`, by FIB: two multiplexes on the channel (`cochannel`).
     eid_log: std::collections::VecDeque<(u64, u16)>,
@@ -170,6 +179,19 @@ pub struct FigParser {
 
 /// FIBs (about 10 s: 12 a frame of 96 ms) in which two EIds are looked for.
 const COCHANNEL_FIBS: u64 = 1250;
+
+/// `recent_eids`, `recent_ecc`: how many are kept.
+const RECENT: usize = 4;
+
+/// `value` added to the last ones: whether it came twice of them.
+fn twice_of_last<T: PartialEq>(recent: &mut std::collections::VecDeque<T>, value: T) -> bool {
+    if recent.len() == RECENT {
+        recent.pop_front();
+    }
+    recent.push_back(value);
+    let last = recent.back().expect("just added");
+    recent.iter().filter(|v| *v == last).count() >= 2
+}
 /// Each EId at least this often in them, and the one following the other at
 /// least this often: two multiplexes on the channel.
 const COCHANNEL_EACH: u32 = 3;
@@ -387,8 +409,12 @@ impl FigParser {
         if !self.recovered {
             self.note_eid(eid);
         }
+        let again = twice_of_last(&mut self.recent_eids, eid);
         let change = d[2] >> 6;
         let alarm = d[2] & 0x20 != 0;
+        if self.ensemble.eid.is_none() && !again {
+            return;
+        }
         if self.ensemble.eid.is_some_and(|e| e != eid) {
             // another ensemble (e.g. a multiplex given a new identity): its
             // services, sub-channels and labels are not the old ones
@@ -948,14 +974,21 @@ impl FigParser {
         }
         let ecc = d[1];
         let table = d[2];
-        let e = &mut self.ensemble;
         let mut changed = false;
-        if e.lto != Some(lto) || e.ecc != Some(ecc) || e.inter_table_id != Some(table) {
+        let again = twice_of_last(&mut self.recent_ecc, (lto, ecc, table));
+        let held = (self.ensemble.lto, self.ensemble.ecc, self.ensemble.inter_table_id);
+        if held != (Some(lto), Some(ecc), Some(table)) {
+            // (nor the services' ECCs of one not taken)
+            if !again {
+                return;
+            }
+            let e = &mut self.ensemble;
             e.lto = Some(lto);
             e.ecc = Some(ecc);
             e.inter_table_id = Some(table);
             changed = true;
         }
+        let e = &mut self.ensemble;
         if ext {
             let mut i = 3;
             while i < d.len() {
@@ -1554,6 +1587,54 @@ mod tests {
     /// FIG 0/0 of the EId `eid`.
     fn fig0_0_of(eid: u16) -> Vec<u8> {
         vec![0x05, 0x00, (eid >> 8) as u8, eid as u8, 0x00, 0x00]
+    }
+
+    /// FIG 0/9: LTO +1 h, ECC `ecc`, table 1, with one service ECC (`secc`
+    /// for SId 0x4D62).
+    fn fig0_9_of(ecc: u8, secc: u8) -> Vec<u8> {
+        vec![0x08, 0x09, 0x82, ecc, 0x01, 0x40, secc, 0x4D, 0x62]
+    }
+
+    /// A corrupted FIB passing its CRC brings a made-up ECC once: the country
+    /// is taken only when the same came twice of the last FIG 0/9, the first
+    /// one too.
+    #[test]
+    fn an_ecc_seen_once_is_not_taken() {
+        let mut p = FigParser::new();
+        p.parse_fib(&fib(&[fig0_0()]));
+        p.parse_fib(&fib(&[fig0_9_of(0xE2, 0xE2)]));
+        assert_eq!(p.ensemble.ecc, None);
+        p.parse_fib(&fib(&[fig0_9_of(0xE2, 0xE2)]));
+        assert_eq!(p.ensemble.ecc, Some(0xE2));
+        assert_eq!(p.ensemble.lto, Some(2));
+        // one bad FIB among good ones: nothing moves
+        p.parse_fib(&fib(&[fig0_9_of(0xFA, 0x02)]));
+        p.parse_fib(&fib(&[fig0_9_of(0xE2, 0xE2)]));
+        p.parse_fib(&fib(&[fig0_9_of(0x02, 0xFA)]));
+        assert_eq!(p.ensemble.ecc, Some(0xE2));
+        // a real change comes again and again
+        p.parse_fib(&fib(&[fig0_9_of(0xE0, 0xE0)]));
+        p.parse_fib(&fib(&[fig0_9_of(0xE0, 0xE0)]));
+        assert_eq!(p.ensemble.ecc, Some(0xE0));
+    }
+
+    /// The first EId of a multiplex likewise: a made-up one at the start of a
+    /// weak multiplex is not its identity; two multiplexes on the channel
+    /// taking turns still give one.
+    #[test]
+    fn a_first_eid_seen_once_is_not_taken() {
+        let mut p = FigParser::new();
+        p.parse_fib(&fib(&[fig0_0_of(0x6F3D)]));
+        assert_eq!(p.ensemble.eid, None);
+        p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
+        assert_eq!(p.ensemble.eid, None);
+        p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
+        assert_eq!(p.ensemble.eid, Some(0x1A2D));
+        let mut p = FigParser::new();
+        for eid in [0x1A2B, 0x1A2C, 0x1A2B] {
+            p.parse_fib(&fib(&[fig0_0_of(eid)]));
+        }
+        assert_eq!(p.ensemble.eid, Some(0x1A2B));
     }
 
     #[test]
