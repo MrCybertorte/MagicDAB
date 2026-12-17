@@ -632,7 +632,7 @@ export const it = {
   peak: "picco",
   source_code: "Codice sorgente",
   source_url: "Indirizzo del codice sorgente (AGPL: mostrato a tutti gli utenti)",
-  loudness_help: "Loudness come in radiodiffusione (EBU R128), misurata prima del controllo del volume: I = loudness integrata da quando la stazione è stata scelta (per confrontare le stazioni), S = a breve termine (3 s), la barra = momentanea (400 ms), in LUFS; max = il picco di campione più alto da quando la stazione è stata scelta, in dBFS (rosso da −1 dBFS).",
+  loudness_help: "Loudness come in radiodiffusione (EBU R128), misurata prima del controllo del volume: I = loudness integrata da quando la stazione è stata scelta (per confrontare le stazioni), S = a breve termine (3 s), la barra = momentanea (400 ms), in LUFS; picco = il picco di campione più alto da quando la stazione è stata scelta, in dBFS (rosso da −1 dBFS).",
   slides_recent: "Ultime immagini",
   slides_category: "Categoria {n}",
   slides_open: "Apri il link",

@@ -632,7 +632,7 @@ export const sv = {
   peak: "topp",
   source_code: "Källkod",
   source_url: "Källkodens adress (AGPL: visas för alla användare)",
-  loudness_help: "Ljudstyrka som i radio och tv (EBU R128), mätt före volymkontrollen: I = integrerad ljudstyrka sedan stationen valdes (för att jämföra stationer), S = korttid (3 s), stapeln = momentan (400 ms), i LUFS; max = den högsta samplingstoppen sedan stationen valdes, i dBFS (rött från −1 dBFS).",
+  loudness_help: "Ljudstyrka som i radio och tv (EBU R128), mätt före volymkontrollen: I = integrerad ljudstyrka sedan stationen valdes (för att jämföra stationer), S = korttid (3 s), stapeln = momentan (400 ms), i LUFS; topp = den högsta samplingstoppen sedan stationen valdes, i dBFS (rött från −1 dBFS).",
   slides_recent: "Senaste bilder",
   slides_category: "Kategori {n}",
   slides_open: "Öppna länken",

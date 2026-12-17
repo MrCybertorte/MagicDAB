@@ -621,7 +621,7 @@ export const ga = {
   peak: "buaic",
   source_code: "Cód foinseach",
   source_url: "Seoladh an chóid foinsigh (AGPL: taispeánta do gach úsáideoir)",
-  loudness_help: "Treise fuaime mar a úsáidtear sa chraoltóireacht (EBU R128), tomhaiste roimh rialú na hairde: I = treise chomhtháite ó roghnaíodh an stáisiún (chun stáisiúin a chur i gcomparáid), S = gearrthéarmach (3 s), an barra = móimintiúil (400 ms), in LUFS; max = an bhuaic samplach is airde ó roghnaíodh an stáisiún, in dBFS (dearg ó −1 dBFS).",
+  loudness_help: "Treise fuaime mar a úsáidtear sa chraoltóireacht (EBU R128), tomhaiste roimh rialú na hairde: I = treise chomhtháite ó roghnaíodh an stáisiún (chun stáisiúin a chur i gcomparáid), S = gearrthéarmach (3 s), an barra = móimintiúil (400 ms), in LUFS; buaic = an bhuaic samplach is airde ó roghnaíodh an stáisiún, in dBFS (dearg ó −1 dBFS).",
   slides_recent: "Sleamhnáin dheireanacha",
   slides_category: "Catagóir {n}",
   slides_open: "Oscail an nasc",

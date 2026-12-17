@@ -181,13 +181,13 @@ function LinkingInfo({ linking, cacheTime }: { linking: Linking; cacheTime?: num
 
 /**
  * Level of the programme: loudness as in broadcasting (EBU R128, LUFS:
- * momentary as the bar, short-term as the number) and the sample peak (dBFS,
- * held for 2 s); a plain peak bar where the browser cannot measure loudness.
+ * momentary as the bar, integrated and short-term as numbers) and the highest
+ * sample peak as a number of its own (dBFS: another quantity, so not on the
+ * loudness bar); a plain peak bar where the browser cannot measure loudness.
  */
 function LevelMeter() {
   const t = useT()
   const bar = useRef<HTMLDivElement>(null)
-  const tick = useRef<HTMLDivElement>(null)
   const silentSince = useRef<number>(Date.now())
   const [silent, setSilent] = useState(false)
   const meter = useStore((s) => s.meter)
@@ -209,23 +209,23 @@ function LevelMeter() {
   useEffect(() => {
     if (!meter) return
     if (bar.current) bar.current.style.width = `${pos(meter.m)}%`
-    if (tick.current) tick.current.style.left = `${pos(meter.max)}%`
   }, [meter])
   const fmt = (v: number) => (Number.isFinite(v) ? v.toFixed(1) : '−∞')
+  // (over full scale with its sign: +3.1 is no -3.1)
+  const signed = (v: number) => (v > 0 ? '+' : '') + fmt(v)
   return (
     <span className="meter-wrap" title={meter ? t('loudness_help') : silent ? t('silence') : ''}>
       <span className="meter">
         <span ref={bar} />
-        {meter && <span ref={tick} className={'meter-peak' + (meter.max > -1 ? ' over' : '')} />}
       </span>
       {meter && !silent && (
         <span className="meter-values">
           <span>
-            I <b>{fmt(meter.i)}</b> LUFS
+            I <b>{fmt(meter.i)}</b>
           </span>
-          <span>S {fmt(meter.s)}</span>
+          <span>S {fmt(meter.s)} LUFS</span>
           <span>
-            max <b className={meter.max > -1 ? 'over' : ''}>{fmt(meter.max)}</b> dBFS
+            {t('peak')} <b className={meter.max > -1 ? 'over' : ''}>{signed(meter.max)}</b> dBFS
           </span>
         </span>
       )}

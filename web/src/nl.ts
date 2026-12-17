@@ -632,7 +632,7 @@ export const nl = {
   peak: "piek",
   source_code: "Broncode",
   source_url: "Adres van de broncode (AGPL: getoond aan alle gebruikers)",
-  loudness_help: "Luidheid zoals in de omroep (EBU R128), gemeten vóór de volumeregeling: I = geïntegreerde luidheid sinds het station gekozen is (om stations te vergelijken), S = korte termijn (3 s), de balk = momentaan (400 ms), in LUFS; max = de hoogste samplepiek sinds het station gekozen is, in dBFS (rood vanaf −1 dBFS).",
+  loudness_help: "Luidheid zoals in de omroep (EBU R128), gemeten vóór de volumeregeling: I = geïntegreerde luidheid sinds het station gekozen is (om stations te vergelijken), S = korte termijn (3 s), de balk = momentaan (400 ms), in LUFS; piek = de hoogste samplepiek sinds het station gekozen is, in dBFS (rood vanaf −1 dBFS).",
   slides_recent: "Laatste slides",
   slides_category: "Categorie {n}",
   slides_open: "Link openen",

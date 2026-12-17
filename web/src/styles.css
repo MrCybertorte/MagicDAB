@@ -5672,26 +5672,9 @@ button.spi-logo:disabled {
   margin-left: 8px;
 }
 
-/* loudness meter: momentary LUFS bar, held peak tick, values */
+/* loudness meter: momentary LUFS bar, values (the peak as a number only) */
 .meter {
   position: relative;
-}
-
-.meter > span.meter-peak {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  height: auto;
-  width: 2px;
-  margin-left: -1px;
-  background: var(--text-primary, currentColor);
-  opacity: 0.85;
-  transition: left 0.1s linear;
-}
-
-.meter > span.meter-peak.over {
-  background: #e53935;
-  opacity: 1;
 }
 
 .meter-values b.over {

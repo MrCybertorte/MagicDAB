@@ -632,7 +632,7 @@ export const hr = {
   peak: "vršna",
   source_code: "Izvorni kod",
   source_url: "Adresa izvornog koda (AGPL: prikazana svim korisnicima)",
-  loudness_help: "Glasnoća kao u radiodifuziji (EBU R128), mjerena prije regulacije glasnoće: I = integrirana glasnoća od odabira postaje (za usporedbu postaja), S = kratkotrajna (3 s), traka = trenutna (400 ms), u LUFS; max = najviši vršni uzorak od odabira postaje u dBFS (crveno od −1 dBFS).",
+  loudness_help: "Glasnoća kao u radiodifuziji (EBU R128), mjerena prije regulacije glasnoće: I = integrirana glasnoća od odabira postaje (za usporedbu postaja), S = kratkotrajna (3 s), traka = trenutna (400 ms), u LUFS; vršna = najviši vršni uzorak od odabira postaje u dBFS (crveno od −1 dBFS).",
   slides_recent: "Zadnje slike",
   slides_category: "Kategorija {n}",
   slides_open: "Otvori poveznicu",

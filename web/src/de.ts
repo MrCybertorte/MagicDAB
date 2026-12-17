@@ -620,7 +620,7 @@ export const de = {
   peak: "Spitzenwert",
   source_code: "Quellcode",
   source_url: "Quellcode-Adresse (AGPL: wird allen Benutzern angezeigt)",
-  loudness_help: "Lautheit wie im Rundfunk (EBU R128), vor dem Lautstärkeregler gemessen: I = integrierte Lautheit seit der Senderauswahl (zum Vergleichen von Sendern), S = Kurzzeitwert (3 s), Balken = Momentanwert (400 ms), jeweils in LUFS; max = höchster Sample-Peak seit der Senderauswahl in dBFS (rot ab −1 dBFS).",
+  loudness_help: "Lautheit wie im Rundfunk (EBU R128), vor dem Lautstärkeregler gemessen: I = integrierte Lautheit seit der Senderauswahl (zum Vergleichen von Sendern), S = Kurzzeitwert (3 s), Balken = Momentanwert (400 ms), jeweils in LUFS; Spitzenwert = höchster Sample-Peak seit der Senderauswahl in dBFS (rot ab −1 dBFS).",
   slides_recent: "Letzte Slideshows",
   slides_category: "Kategorie {n}",
   slides_open: "Link öffnen",

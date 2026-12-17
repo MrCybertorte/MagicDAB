@@ -632,7 +632,7 @@ export const sk = {
   peak: "špička",
   source_code: "Zdrojový kód",
   source_url: "Adresa zdrojového kódu (AGPL: zobrazená všetkým používateľom)",
-  loudness_help: "Hlasitosť ako vo vysielaní (EBU R128), meraná pred reguláciou hlasitosti: I = integrovaná hlasitosť od výberu stanice (na porovnanie staníc), S = krátkodobá (3 s), pásik = okamžitá (400 ms), v LUFS; max = najvyššia špička vzorky od výberu stanice v dBFS (červeno od −1 dBFS).",
+  loudness_help: "Hlasitosť ako vo vysielaní (EBU R128), meraná pred reguláciou hlasitosti: I = integrovaná hlasitosť od výberu stanice (na porovnanie staníc), S = krátkodobá (3 s), pásik = okamžitá (400 ms), v LUFS; špička = najvyššia špička vzorky od výberu stanice v dBFS (červeno od −1 dBFS).",
   slides_recent: "Posledné obrázky",
   slides_category: "Kategória {n}",
   slides_open: "Otvoriť odkaz",

@@ -632,7 +632,7 @@ export const fr = {
   peak: "crête",
   source_code: "Code source",
   source_url: "Adresse du code source (AGPL : affichée à tous les utilisateurs)",
-  loudness_help: "Sonie comme en radiodiffusion (EBU R128), mesurée avant le réglage du volume : I = sonie intégrée depuis la sélection de la station (pour comparer les stations), S = court terme (3 s), la barre = instantanée (400 ms), en LUFS ; max = le plus haut pic d'échantillon depuis la sélection de la station en dBFS (rouge à partir de −1 dBFS).",
+  loudness_help: "Sonie comme en radiodiffusion (EBU R128), mesurée avant le réglage du volume : I = sonie intégrée depuis la sélection de la station (pour comparer les stations), S = court terme (3 s), la barre = instantanée (400 ms), en LUFS ; crête = le plus haut pic d'échantillon depuis la sélection de la station en dBFS (rouge à partir de −1 dBFS).",
   slides_recent: "Dernières images",
   slides_category: "Catégorie {n}",
   slides_open: "Ouvrir le lien",

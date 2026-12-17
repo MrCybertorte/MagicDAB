@@ -632,7 +632,7 @@ export const es = {
   peak: "pico",
   source_code: "Código fuente",
   source_url: "Dirección del código fuente (AGPL: se muestra a todos los usuarios)",
-  loudness_help: "Sonoridad como en radiodifusión (EBU R128), medida antes del control de volumen: I = sonoridad integrada desde que se eligió la emisora (para comparar emisoras), S = a corto plazo (3 s), la barra = momentánea (400 ms), en LUFS; máx = el pico de muestra más alto desde que se eligió la emisora, en dBFS (rojo desde −1 dBFS).",
+  loudness_help: "Sonoridad como en radiodifusión (EBU R128), medida antes del control de volumen: I = sonoridad integrada desde que se eligió la emisora (para comparar emisoras), S = a corto plazo (3 s), la barra = momentánea (400 ms), en LUFS; pico = el pico de muestra más alto desde que se eligió la emisora, en dBFS (rojo desde −1 dBFS).",
   slides_recent: "Últimas imágenes",
   slides_category: "Categoría {n}",
   slides_open: "Abrir el enlace",

@@ -632,7 +632,7 @@ export const nb = {
   peak: "topp",
   source_code: "Kildekode",
   source_url: "Adresse til kildekoden (AGPL: vises for alle brukere)",
-  loudness_help: "Lydstyrke som i kringkasting (EBU R128), målt før volumkontrollen: I = integrert lydstyrke siden stasjonen ble valgt (for å sammenligne stasjoner), S = korttid (3 s), stolpen = momentan (400 ms), i LUFS; maks = den høyeste samplingstoppen siden stasjonen ble valgt, i dBFS (rødt fra −1 dBFS).",
+  loudness_help: "Lydstyrke som i kringkasting (EBU R128), målt før volumkontrollen: I = integrert lydstyrke siden stasjonen ble valgt (for å sammenligne stasjoner), S = korttid (3 s), stolpen = momentan (400 ms), i LUFS; topp = den høyeste samplingstoppen siden stasjonen ble valgt, i dBFS (rødt fra −1 dBFS).",
   slides_recent: "Siste bilder",
   slides_category: "Kategori {n}",
   slides_open: "Åpne lenken",
