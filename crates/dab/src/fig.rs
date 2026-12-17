@@ -128,8 +128,11 @@ pub struct FigParser {
     /// a scan that leaves the channel soon after keeps it: another multiplex
     /// or country on the map. Not "twice in a row": two multiplexes on the
     /// channel take turns.
-    recent_eids: std::collections::VecDeque<u16>,
+    recent_eids: std::collections::VecDeque<(u16, bool)>,
     recent_ecc: std::collections::VecDeque<(i8, u8, u8)>,
+    /// FIG 0/0 with the EId held in FIBs received as they are (`recovered`
+    /// false): `Ensemble::eid_sure`.
+    eid_direct: u32,
     /// The EIds of FIG 0/0 in received FIBs (not recovered) of about the last
     /// `COCHANNEL_FIBS`, by FIB: two multiplexes on the channel (`cochannel`).
     eid_log: std::collections::VecDeque<(u64, u16)>,
@@ -409,7 +412,12 @@ impl FigParser {
         if !self.recovered {
             self.note_eid(eid);
         }
-        let again = twice_of_last(&mut self.recent_eids, eid);
+        let direct = !self.recovered;
+        if self.recent_eids.len() == RECENT {
+            self.recent_eids.pop_front();
+        }
+        self.recent_eids.push_back((eid, direct));
+        let again = self.recent_eids.iter().filter(|(e, _)| *e == eid).count() >= 2;
         let change = d[2] >> 6;
         let alarm = d[2] & 0x20 != 0;
         if self.ensemble.eid.is_none() && !again {
@@ -425,7 +433,9 @@ impl FigParser {
             let (fibs, fig_count, revision) = (self.fibs, self.fig_count, self.revision);
             let (eid_log, cochannel, cochannel_at) =
                 (std::mem::take(&mut self.eid_log), std::mem::take(&mut self.cochannel), self.cochannel_at);
+            let recent_eids = std::mem::take(&mut self.recent_eids);
             *self = Self::default();
+            self.recent_eids = recent_eids;
             self.fibs = fibs;
             self.fig_count = fig_count;
             self.revision = revision + 1;
@@ -438,9 +448,16 @@ impl FigParser {
             self.cif_count = Some((d[2] & 0x1F) as u16 * 250 + d[3] as u16);
             self.announcement(if change != 0 && d.len() >= 5 { Some(Announcement { flags: change, occurrence: d[4] }) } else { None });
         }
+        if self.ensemble.eid != Some(eid) {
+            self.eid_direct = self.recent_eids.iter().filter(|&&(e, d)| e == eid && d).count() as u32;
+        } else if direct {
+            self.eid_direct = self.eid_direct.saturating_add(1);
+        }
+        let sure = self.eid_direct >= 2;
         let e = &mut self.ensemble;
-        if e.eid != Some(eid) || e.change_flags != change || e.alarm != alarm {
+        if e.eid != Some(eid) || e.change_flags != change || e.alarm != alarm || e.eid_sure != sure {
             e.eid = Some(eid);
+            e.eid_sure = sure;
             e.change_flags = change;
             e.alarm = alarm;
             self.changed();
@@ -1630,11 +1647,29 @@ mod tests {
         assert_eq!(p.ensemble.eid, None);
         p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
         assert_eq!(p.ensemble.eid, Some(0x1A2D));
+        assert!(p.ensemble.eid_sure);
         let mut p = FigParser::new();
         for eid in [0x1A2B, 0x1A2C, 0x1A2B] {
             p.parse_fib(&fib(&[fig0_0_of(eid)]));
         }
         assert_eq!(p.ensemble.eid, Some(0x1A2B));
+    }
+
+    /// An EId from FIBs added up from earlier receptions is the multiplex's,
+    /// but goes to the server map only once two FIBs received as they are
+    /// brought it.
+    #[test]
+    fn an_eid_from_added_up_fibs_is_not_sure() {
+        let mut p = FigParser::new();
+        p.recovered = true;
+        p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
+        p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
+        assert_eq!((p.ensemble.eid, p.ensemble.eid_sure), (Some(0x1A2D), false));
+        p.recovered = false;
+        p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
+        assert!(!p.ensemble.eid_sure);
+        p.parse_fib(&fib(&[fig0_0_of(0x1A2D)]));
+        assert!(p.ensemble.eid_sure);
     }
 
     #[test]

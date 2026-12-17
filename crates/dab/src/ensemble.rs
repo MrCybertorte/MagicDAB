@@ -210,6 +210,10 @@ impl DabTime {
 #[serde(rename_all = "camelCase")]
 pub struct Ensemble {
     pub eid: Option<u16>,
+    /// The EId came in at least two FIBs received as they are (not added up
+    /// from earlier receptions, where a made-up one passes the CRC more
+    /// often): the multiplex goes to the server map.
+    pub eid_sure: bool,
     pub ecc: Option<u8>,
     pub label: Option<Label>,
     /// Local time offset in half hours.

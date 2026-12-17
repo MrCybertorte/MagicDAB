@@ -335,8 +335,10 @@ impl Snapshot {
             snr: p.synced.then_some(p.snr),
             channel,
         });
+        // (an EId not sure yet, servicelist: a corrupted FIB that passed its CRC
+        // makes up multiplexes and countries)
         let mut ens: Vec<&crate::servicelist::EnsembleEntry> =
-            list.ensembles.iter().filter(|e| !magicdab_dab::consts::is_cable(&e.channel)).collect();
+            list.ensembles.iter().filter(|e| e.sure && !magicdab_dab::consts::is_cable(&e.channel)).collect();
         if ens.len() > MAX_ENSEMBLES {
             // the ones received last
             ens.sort_by_key(|e| std::cmp::Reverse(e.last_seen));
@@ -1876,6 +1878,7 @@ mod tests {
                 ca: false,
             }],
             misses: 0,
+            sure: true,
         }
     }
 

@@ -139,6 +139,15 @@ pub struct EnsembleEntry {
     /// was last received (prune_gone).
     #[serde(default)]
     pub misses: u32,
+    /// Its EId came in FIBs received as they are (`Ensemble::eid_sure`), in
+    /// this or an earlier reception: only such go to the server map (lists
+    /// from before it was kept: yes).
+    #[serde(default = "yes")]
+    pub sure: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A multiplex not received for a day, although band scans looked for it
@@ -341,12 +350,14 @@ impl ServiceList {
             data,
             secondary,
             misses: 0,
+            sure: ens.eid_sure,
         };
         // with a weak signal not all labels may have arrived yet: keep the
         // services known from earlier receptions until the list is complete
         let complete = ens.services.values().filter(|s| s.is_audio()).all(|s| s.label.is_some());
         let mut entry = entry;
         if let Some(old) = self.ensembles.iter().find(|e| e.channel == channel && e.eid == eid) {
+            entry.sure |= old.sure;
             if !complete {
                 for svc in &old.services {
                     if !entry.services.iter().any(|n| n.sid == svc.sid) {
@@ -391,7 +402,10 @@ impl ServiceList {
         // this multiplex under a former EId (same name) gives way to it
         let name = entry.label.trim().to_lowercase();
         let count = self.ensembles.len();
-        self.ensembles.retain(|e| !(e.channel == channel && e.eid != eid && e.label.trim().to_lowercase() == name));
+        // (not for an EId not sure yet: a made-up one would push the real one out)
+        if entry.sure {
+            self.ensembles.retain(|e| !(e.channel == channel && e.eid != eid && e.label.trim().to_lowercase() == name));
+        }
         // another multiplex of this channel not heard for a day leaves it (DX:
         // muxes alternate on the air, so not at once)
         self.ensembles.retain(|e| !(e.channel == channel && e.eid != eid && e.last_seen < now() - GONE_AFTER));
@@ -404,7 +418,8 @@ impl ServiceList {
                     || e.short != entry.short
                     || e.subchannels != entry.subchannels
                     || e.data != entry.data
-                    || e.secondary != entry.secondary;
+                    || e.secondary != entry.secondary
+                    || e.sure != entry.sure;
                 let (tii, heard) = (std::mem::take(&mut e.tii), std::mem::take(&mut e.tii_heard));
                 *e = entry;
                 (e.tii, e.tii_heard) = (tii, heard);
@@ -496,6 +511,29 @@ fn path(dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// An EId not sure yet (a made-up one, from FIBs added up): kept, not
+    /// sure, and it does not push out the multiplex of the same name; the
+    /// real one, sure once, stays sure and pushes it out.
+    #[test]
+    fn an_eid_not_sure_does_not_replace_the_real_one() {
+        let mut l = ServiceList::default();
+        let mut real = mux();
+        l.update("11B", 218640, &real, 10.0);
+        let mut made_up = mux();
+        made_up.eid = Some(0x6F3D);
+        made_up.eid_sure = false;
+        l.update("11B", 218640, &made_up, 10.0);
+        let sure = |l: &ServiceList| l.ensembles.iter().map(|e| (e.eid, e.sure)).collect::<Vec<_>>();
+        assert_eq!(sure(&l), vec![(0x4B6E, true), (0x6F3D, false)]);
+        // (the real one again, sure from before: the made-up one goes)
+        real.eid_sure = false;
+        l.update("11B", 218640, &real, 10.0);
+        assert_eq!(sure(&l), vec![(0x4B6E, true)]);
+        // (lists saved before: sure)
+        let old: EnsembleEntry = serde_json::from_value(serde_json::json!({"channel": "5A", "frequency": 0, "eid": 1, "ecc": 0, "label": "A", "short": "", "services": [], "lastSeen": 0})).unwrap();
+        assert!(old.sure);
+    }
+
     #[test]
     fn an_sid_given_to_two_stations_is_a_conflict() {
         let svc = |sid: u32, label: &str| serde_json::json!({"sid": sid, "scids": 0, "label": label, "short": "", "pty": null, "codec": "DAB+", "bitrate": 96, "ecc": null});
@@ -518,7 +556,7 @@ mod tests {
     use magicdab_dab::puncture::Protection;
 
     fn ens(eid: u16, label: &str) -> Ensemble {
-        Ensemble { eid: Some(eid), label: Some(Label { text: label.into(), short: String::new() }), ..Default::default() }
+        Ensemble { eid: Some(eid), eid_sure: true, label: Some(Label { text: label.into(), short: String::new() }), ..Default::default() }
     }
 
     fn subch(id: u8, start: u16, size: u16, bitrate: u16) -> Subchannel {
