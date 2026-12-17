@@ -822,13 +822,11 @@ impl Radio {
                 } else if self.raw_recorder.lock().is_none() {
                     let seconds = msg["seconds"].as_u64().unwrap_or(60).clamp(1, 3600) as u32;
                     let ch = self.channel.clone().unwrap_or_default();
-                    match RawRecorder::start(
-                        self.data_dir.join(crate::rawrec::DIR),
-                        &ch,
-                        self.frequency,
-                        seconds,
-                        &self.device.status().name,
-                    ) {
+                    let status = self.device.status();
+                    // (16 bit from SoapySDR's receivers, 12 to 14 bit ones; an RTL-SDR or a
+                    // HackRF has 8 bits, which 8 bit files keep whole at half the size)
+                    let s16 = status.kind == "soapy";
+                    match RawRecorder::start(self.data_dir.join(crate::rawrec::DIR), &ch, self.frequency, seconds, &status.name, s16) {
                         Ok(r) => {
                             log::info!("raw recording started: {} ({seconds} s)", r.path.display());
                             *self.raw_recorder.lock() = Some(r);
