@@ -1091,6 +1091,7 @@ impl Radio {
                         self.settings.public_location().as_ref(),
                         &codes,
                         ens.eid.unwrap_or(0),
+                        &super::outgoing::eids_on_channel(&self.service_list, &self.changes, &e.channel),
                         ens.ecc,
                         s.frequency,
                     );

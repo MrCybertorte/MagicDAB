@@ -207,9 +207,7 @@ impl Radio {
             let mut ids = self.signal.cochannel.clone();
             ids.extend(self.ensemble.eid);
             if let Some(ch) = &self.channel {
-                let since = crate::servicelist::now() - 90 * 86400;
-                ids.extend(self.service_list.ensembles.iter().filter(|e| &e.channel == ch && e.last_seen >= since).map(|e| e.eid));
-                ids.extend(self.changes.eids_on(ch, since));
+                ids.extend(self.eids_on_channel(ch));
             }
             ids.sort();
             ids.dedup();
@@ -292,13 +290,16 @@ impl Radio {
     pub(super) fn heard_tx_json(&self, client: u64) -> Value {
         let loc = if self.hub.is_admin(client) { self.settings.location.clone() } else { self.settings.public_location() };
         let near = loc.as_ref().map(|l| (l.lat, l.lon));
-        let mut rows = Vec::new();
+        // (by multiplex and code: a code of the other multiplex on a channel
+        // may be kept with both, heard with each; the latest)
+        let mut rows: Vec<((u16, String), i64, Value)> = Vec::new();
         for e in &self.service_list.ensembles {
+            let others = self.eids_on_channel(&e.channel);
             for code in &e.tii {
                 let Some((main, sub)) = code.split_once('-').and_then(|(m, s)| Some((m.parse::<u8>().ok()?, s.parse::<u8>().ok()?))) else {
                     continue;
                 };
-                let tx = self.txdb.find(e.eid, (e.ecc != 0).then_some(e.ecc), main, sub, e.frequency, near);
+                let tx = self.txdb.find_on_channel(e.eid, &others, (e.ecc != 0).then_some(e.ecc), main, sub, e.frequency, near);
                 let (distance, azimuth) = match (&loc, tx) {
                     (Some(l), Some(t)) => {
                         let (d, a) = crate::txdb::distance_azimuth(l.lat, l.lon, t.lat, t.lon);
@@ -306,20 +307,46 @@ impl Radio {
                     }
                     _ => (None, None),
                 };
-                rows.push(json!({
-                    "channel": e.channel,
-                    "frequency": e.frequency,
-                    "eid": format!("{:04X}", e.eid),
-                    "label": e.label,
-                    "code": code,
-                    "heard": e.tii_heard.get(code).copied().unwrap_or(e.last_seen),
-                    "tx": tx,
-                    "distance": distance,
-                    "azimuth": azimuth,
-                }));
+                // (the other multiplex's transmitter: the row is that multiplex's)
+                let (eid, label) = match tx.filter(|t| t.eid != e.eid) {
+                    Some(t) => {
+                        let own = self.service_list.ensembles.iter().find(|x| x.eid == t.eid && x.channel == e.channel);
+                        (t.eid, own.map_or_else(|| t.label.clone(), |x| x.label.clone()))
+                    }
+                    None => (e.eid, e.label.clone()),
+                };
+                let heard = e.tii_heard.get(code).copied().unwrap_or(e.last_seen);
+                let key = (eid, code.clone());
+                if rows.iter().any(|(k, h, _)| *k == key && *h >= heard) {
+                    continue;
+                }
+                rows.retain(|(k, _, _)| *k != key);
+                rows.push((
+                    key,
+                    heard,
+                    json!({
+                        "channel": e.channel,
+                        "frequency": e.frequency,
+                        "eid": format!("{eid:04X}"),
+                        "label": label,
+                        "code": code,
+                        "heard": heard,
+                        "tx": tx,
+                        "distance": distance,
+                        "azimuth": azimuth,
+                    }),
+                ));
             }
         }
+        let rows: Vec<Value> = rows.into_iter().map(|(_, _, v)| v).collect();
         json!({"type": "heardTx", "rows": rows, "now": crate::servicelist::now()})
+    }
+
+    /// The multiplexes heard on `channel` here in the last 90 days, by the
+    /// service list and the change log (one decoded and in the list, the other
+    /// in the change log from a time it came through alone).
+    pub(super) fn eids_on_channel(&self, channel: &str) -> Vec<u16> {
+        eids_on_channel(&self.service_list, &self.changes, channel)
     }
 
     /// The SoapySDR receivers found, the one in use first when the search
@@ -657,6 +684,16 @@ fn device_problem(e: &str) -> &'static str {
     } else {
         "other"
     }
+}
+
+/// `Radio::eids_on_channel` (for a caller holding a part of the radio).
+pub(super) fn eids_on_channel(list: &crate::servicelist::ServiceList, changes: &crate::changes::ChangeTracker, channel: &str) -> Vec<u16> {
+    let since = crate::servicelist::now() - 90 * 86400;
+    let mut ids: Vec<u16> = list.ensembles.iter().filter(|e| e.channel == channel && e.last_seen >= since).map(|e| e.eid).collect();
+    ids.extend(changes.eids_on(channel, since));
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 #[cfg(test)]

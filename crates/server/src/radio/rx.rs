@@ -539,6 +539,7 @@ impl Radio {
             self.settings.location.as_ref(),
             &self.tii_codes,
             self.ensemble.eid.unwrap_or(0),
+            &self.channel.as_deref().map(|c| self.eids_on_channel(c)).unwrap_or_default(),
             self.ensemble.ecc,
             self.frequency,
         )
@@ -588,11 +589,20 @@ impl Radio {
 
 /// The TII message: the codes heard with their transmitters (distance and
 /// azimuth from the receiver), all known transmitters of the ensemble (the map).
-pub(super) fn tii_view(txdb: &TxDb, loc: Option<&config::Location>, tii: &[TiiCode], eid: u16, ecc: Option<u8>, frequency: u32) -> Value {
+/// `others`: the other multiplexes heard on the channel (TxDb::find_on_channel).
+pub(super) fn tii_view(
+    txdb: &TxDb,
+    loc: Option<&config::Location>,
+    tii: &[TiiCode],
+    eid: u16,
+    others: &[u16],
+    ecc: Option<u8>,
+    frequency: u32,
+) -> Value {
     let codes: Vec<Value> = tii
         .iter()
         .map(|c| {
-            let tx = txdb.find(eid, ecc, c.main, c.sub, frequency, loc.map(|l| (l.lat, l.lon)));
+            let tx = txdb.find_on_channel(eid, others, ecc, c.main, c.sub, frequency, loc.map(|l| (l.lat, l.lon)));
             let (dist, az) = match (loc, tx) {
                 (Some(l), Some(t)) => {
                     let (d, a) = distance_azimuth(l.lat, l.lon, t.lat, t.lon);

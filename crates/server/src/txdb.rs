@@ -172,6 +172,46 @@ impl TxDb {
         list.iter().filter(|t| dist(t).is_some_and(|d| d <= MOVED_KM)).min_by_key(key)
     }
 
+    /// `find`, and for a code the lists do not have under `eid`, the
+    /// transmitter of another multiplex on the same channel (`others`: those
+    /// heard on it here): with two multiplexes on a channel the codes of both
+    /// come with the one decoded. Only when exactly one of `others` has the
+    /// code and `eid` has no transmitter of its main ID (a site its own list
+    /// lacks is not taken for another multiplex's).
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_on_channel(
+        &self,
+        eid: u16,
+        others: &[u16],
+        ecc: Option<u8>,
+        main: u8,
+        sub: u8,
+        freq_khz: u32,
+        near: Option<(f64, f64)>,
+    ) -> Option<&Transmitter> {
+        if let Some(t) = self.find(eid, ecc, main, sub, freq_khz, near) {
+            return Some(t);
+        }
+        if self.all().any(|((e, m, _), _)| *e == eid && *m == main) {
+            return None;
+        }
+        let mut tried: Vec<u16> = Vec::new();
+        let mut found = None;
+        for &o in others {
+            if o == eid || tried.contains(&o) {
+                continue;
+            }
+            tried.push(o);
+            if let Some(t) = self.find(o, ecc, main, sub, freq_khz, near) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(t);
+            }
+        }
+        found
+    }
+
     /// The admin's CSV gone (Settings > TII, the bin): the MagicDAB list stays.
     pub fn clear_csv(&mut self) {
         self.by_key.clear();
@@ -374,5 +414,32 @@ mod tests {
         assert!(db.find(0x3A02, Some(0xE2), 18, 8, 197648, Some((50.0, 19.0))).is_some());
         // (the frequency not known, e.g. an ETI stream: as before)
         assert!(db.find(0x3A02, Some(0xE2), 18, 8, 0, None).is_some());
+    }
+
+    /// Two multiplexes on a channel: a code the decoded one has not, the other
+    /// one heard there has, is that one's transmitter; not when the decoded
+    /// one uses the code's main ID itself, nor when two others have the code.
+    #[test]
+    fn a_code_of_the_other_multiplex_on_the_channel_is_its_transmitter() {
+        let mut db = TxDb::default();
+        db.parse(
+            "id;country;channel;label;eid;tii;location;lat;lon;alt;height;pol;freq;power\n\
+             1;PL;11A;Mux A;3A10;1301;East Hill;50.0;21.4;0;0;V;216.928;10\n\
+             2;PL;11A;Mux B;3A20;0404;West Hill;50.4;19.5;0;0;V;216.928;10\n\
+             3;PL;11A;Mux B;3A20;1302;West Tower;50.3;19.4;0;0;V;216.928;10\n\
+             4;PL;11A;Mux C;3A30;0505;Hill C;51.0;20.0;0;0;V;216.928;10\n\
+             5;PL;11A;Mux D;3A40;0505;South Hill;49.5;20.0;0;0;V;216.928;10\n",
+        );
+        let at =
+            |others: &[u16], main, sub| db.find_on_channel(0x3A10, others, Some(0xE2), main, sub, 216928, None).map(|t| t.location.clone());
+        // its own code; another multiplex's code only with that one heard on the channel
+        assert_eq!(at(&[], 13, 1).as_deref(), Some("East Hill"));
+        assert_eq!(at(&[], 4, 4), None);
+        assert_eq!(at(&[0x3A20], 4, 4).as_deref(), Some("West Hill"));
+        // main ID 13 is its own: 13-2 stays unknown, not the other multiplex's
+        assert_eq!(at(&[0x3A20], 13, 2), None);
+        // two others with the code: neither
+        assert_eq!(at(&[0x3A30, 0x3A40], 5, 5), None);
+        assert_eq!(at(&[0x3A30], 5, 5).as_deref(), Some("Hill C"));
     }
 }

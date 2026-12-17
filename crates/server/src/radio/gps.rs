@@ -109,11 +109,13 @@ impl Radio {
             }
         }
         let public = self.settings.public_location();
+        let others = self.channel.as_deref().map(|c| self.eids_on_channel(c)).unwrap_or_default();
         self.tii = super::rx::tii_view(
             &self.txdb,
             public.as_ref(),
             &self.tii_codes,
             self.ensemble.eid.unwrap_or(0),
+            &others,
             self.ensemble.ecc,
             self.frequency,
         );
