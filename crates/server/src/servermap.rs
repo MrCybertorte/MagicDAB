@@ -256,6 +256,8 @@ pub struct Received {
     pub last_seen: i64,
     pub source: &'static str,
     pub tii: Vec<String>,
+    /// When each code of `tii` was last heard (unix s; 0: not known).
+    pub tii_heard: Vec<i64>,
     /// The transmitters of those codes in the server's own transmitter list
     /// (the CSV imported in Settings > TII): those it has, in the order of `tii`.
     pub transmitters: Vec<TiiTransmitter>,
@@ -374,6 +376,7 @@ impl Snapshot {
                     last_seen: e.last_seen,
                     source: source(s, &e.channel),
                     tii: e.tii.iter().take(MAX_TII).cloned().collect(),
+                    tii_heard: e.tii.iter().take(MAX_TII).map(|c| e.tii_heard.get(c).copied().unwrap_or(0)).collect(),
                     transmitters: e.tii.iter().take(MAX_TII).filter_map(|c| TiiTransmitter::of(c, e, txdb, near)).collect(),
                     stations: e
                         .services
@@ -473,6 +476,9 @@ pub fn payload(t: &Target, s: &Snapshot) -> Value {
             "lastSeen": e.last_seen,
             "source": e.source,
             "tii": e.tii,
+            // (when each code was last heard, also outside band scans: the map's
+            // TII history dates them by this)
+            "tiiHeard": e.tii.iter().zip(&e.tii_heard).filter(|(_, t)| **t > 0).map(|(c, t)| (c.clone(), json!(t))).collect::<serde_json::Map<_, _>>(),
             // (each code the server's transmitter list knows: what the list says)
             "tiiTransmitters": e.transmitters.iter().map(|t| json!({
                 "code": t.code,
@@ -1912,6 +1918,17 @@ mod tests {
     }
 
     #[test]
+    fn each_code_goes_with_when_it_was_last_heard() {
+        let s = settings();
+        let mut l = list();
+        l.ensembles[0].tii_heard = [("1-0".to_string(), 1_797_500_000), ("1-3".to_string(), 1_797_400_000)].into_iter().collect();
+        let p = payload(&Target::from_settings(&s), &Snapshot::build(&s, &public(), &l, &TxDb::default(), false));
+        // (a code with no time kept, from an older version: none)
+        assert_eq!(p["ensembles"][0]["tiiHeard"], json!({"1-0": 1_797_500_000, "1-3": 1_797_400_000}));
+        assert_eq!(p["ensembles"][1]["tiiHeard"], json!({}));
+    }
+
+    #[test]
     fn payload_of_a_tunnelled_server() {
         let s = settings();
         let t = Target::from_settings(&s);
@@ -1938,7 +1955,7 @@ mod tests {
         assert_eq!(e.len(), 3);
         assert_eq!(
             e[0],
-            json!({"channel": "5A", "eid": "1A2B", "ecc": "E2", "label": "MUX 5A", "services": 2, "snr": 12.3, "lastSeen": 100, "source": "air", "tii": (0..16).map(|i| format!("1-{i}")).collect::<Vec<_>>(), "tiiTransmitters": []})
+            json!({"channel": "5A", "eid": "1A2B", "ecc": "E2", "label": "MUX 5A", "services": 2, "snr": 12.3, "lastSeen": 100, "source": "air", "tii": (0..16).map(|i| format!("1-{i}")).collect::<Vec<_>>(), "tiiHeard": {}, "tiiTransmitters": []})
         );
         // streams and recordings are not reception
         assert_eq!(e[1]["source"], "file");
