@@ -201,7 +201,20 @@ impl Radio {
             self.save_dx_logs(scan.started);
             self.save_dx_results();
         } else {
-            log::info!("band scan finished: {} ensembles", scan.found);
+            // (cut short: a listener tuned, the scan was stopped; a background pass
+            // leaves the strong locals out, which the count alone did not say)
+            let left_out = scan.pool.as_ref().map_or(0, |p| p.len().saturating_sub(scan.channels.len()));
+            log::info!(
+                "band scan {}: {} ensemble{}{}",
+                if scan.index >= scan.channels.len() {
+                    "finished".to_string()
+                } else {
+                    format!("stopped after {} of {} channels", scan.index, scan.channels.len())
+                },
+                scan.found,
+                if scan.found == 1 { "" } else { "s" },
+                if left_out > 0 { format!(" (strong local channels not scanned in this pass: {left_out})") } else { String::new() }
+            );
             self.service_list.save(&self.data_dir);
             self.hub.broadcast_all(text(&self.service_list_json()));
             // (logos of stations new to the list)
@@ -356,13 +369,17 @@ impl Radio {
                     // keep what could be decoded of a weak ensemble
                     let ch = scan.channels[scan.index].clone();
                     let stable = self.dyn_labels.stable(ens);
-                    if ens.eid.is_some() && ens.label.is_some() && self.service_list.update(&ch, self.frequency, &stable, self.signal.snr) {
-                        log::info!(
-                            "scan: {} {} (incomplete, {} services)",
-                            ch,
-                            ens.label.as_ref().map(|l| l.text.as_str()).unwrap_or(""),
-                            ens.services.len()
-                        );
+                    // (counted as found also when the list already had it as it is:
+                    // update() says whether the list changed, not whether it was heard)
+                    if ens.eid.is_some() && ens.label.is_some() {
+                        if self.service_list.update(&ch, self.frequency, &stable, self.signal.snr) {
+                            log::info!(
+                                "scan: {} {} (incomplete, {} services)",
+                                ch,
+                                ens.label.as_ref().map(|l| l.text.as_str()).unwrap_or(""),
+                                ens.services.len()
+                            );
+                        }
                         scan.found += 1;
                         let ecc = ens.ecc.unwrap_or(0);
                         scan.stations.extend(ens.services.values().filter(|s| s.is_audio()).map(|s| (s.ecc.unwrap_or(ecc), s.sid)));
