@@ -263,7 +263,7 @@ impl Radio {
                 .iter()
                 .map(|(n, f)| json!({"name": n, "frequency": f}))
                 .collect::<Vec<_>>(),
-            "txdb": { "count": self.txdb.count, "updated": self.txdb.updated, "remote": self.txdb.remote_count(), "sources": self.txremote.sources() },
+            "txdb": { "count": self.txdb.count, "updated": self.txdb.updated, "remote": self.txdb.remote_count(), "magicdab": self.settings.txdb.magicdab, "sources": self.txremote.sources() },
             "opusBitrate": self.settings.opus_bitrate,
             // a tuning password exists, this client gave it; the channels of the listeners (empty: all)
             "tunePassword": self.settings.access.tune_password_hash.is_some(),

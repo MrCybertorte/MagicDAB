@@ -312,6 +312,51 @@ const LOW_COHERENCE: f32 = 0.97;
 /// the rest had it -2.8 in the median and at most 0.46, the codes sent 1 to 6.
 const LOW_POWER: f32 = 1.0;
 
+/// The power tier of the sensitive mode: the four groups with the most power
+/// of their own (code frames less the others, in the spread), the weakest at
+/// least `POWER_TIER`, the other four at most `POWER_OTHER` of it. Next to a
+/// local transmitter 40 dB stronger every comb carries a background in its
+/// pair products, all groups in one phase, as strong as a code 44 dB under the
+/// local one: ranked by magnitude the background's groups win, and on a
+/// multiplex without TII any four of them are in one phase. So the comb's
+/// background (the mean pair product of its other four groups) is taken off
+/// first; what is left of the four must be in one phase (`POWER_COHERENCE`)
+/// and each at least `POWER_RESIDUAL` times the noise. Measured (2026-12-18,
+/// a recording of 16 bits next to a local transmitter): a code 44.6 dB under
+/// it had its groups at 0.5 to 1.1 times the noise, their power of their own
+/// 2.95 in the median and the other groups' at most 0.54; 49 recordings and
+/// 47 synthetic networks gave no code that was not sent.
+const POWER_TIER: f32 = 1.0;
+const POWER_OTHER: f32 = 0.5;
+const POWER_COHERENCE: f32 = 0.97;
+const POWER_RESIDUAL: f32 = 1.0;
+
+/// The groups of `comb` the power tier takes (see `POWER_TIER`), if any.
+fn power_tier(pc: &[Complex32], sym: &[(f32, f32)], spread: f32, noise: f32, comb: usize) -> Option<Vec<usize>> {
+    if spread <= 0.0 {
+        return None;
+    }
+    let e = |b: usize| (sym[comb + 24 * b].0 + sym[comb + 24 * b].1) / spread;
+    let mut ord: Vec<usize> = (0..8).collect();
+    ord.sort_by(|&a, &b| e(b).total_cmp(&e(a)));
+    let weakest = ord[..4].iter().map(|&b| e(b)).fold(f32::MAX, f32::min);
+    let other = ord[4..].iter().map(|&b| e(b)).fold(f32::MIN, f32::max);
+    if weakest < POWER_TIER || other > POWER_OTHER * weakest {
+        return None;
+    }
+    let background: Complex32 = ord[4..].iter().map(|&b| pc[comb + 24 * b]).sum::<Complex32>() / 4.0;
+    let left: Vec<Complex32> = ord[..4].iter().map(|&b| pc[comb + 24 * b] - background).collect();
+    let together = left.iter().sum::<Complex32>().norm() / left.iter().map(|z| z.norm()).sum::<f32>().max(1e-30);
+    let least = left.iter().map(|z| z.norm()).fold(f32::MAX, f32::min);
+    let most = left.iter().map(|z| z.norm()).fold(0.0, f32::max);
+    if together < POWER_COHERENCE || least < POWER_RESIDUAL * noise || most > SPREAD * least {
+        return None;
+    }
+    let mut groups = ord[..4].to_vec();
+    groups.sort_unstable();
+    Some(groups)
+}
+
 /// The weakest power of a code's groups (code frames less the others) in its
 /// spread over the pairs; 0 without a spread (no low tier then).
 fn power_excess(sym: &[(f32, f32)], spread: f32, comb: usize, groups: &[usize]) -> f32 {
@@ -800,24 +845,27 @@ impl TiiDecoder {
                 && fourth >= LOW_GAP * fifth
                 && coherence(pc, comb, &idx[..4]) >= LOW_COHERENCE
                 && power_excess(sym, spread, comb, &idx[..4]) >= LOW_POWER;
-            if !(at_full || low) || v[idx[0]] > SPREAD * fourth {
+            // (the power tier: groups of their own choice, the background taken off)
+            let by_power = if at_full || low || self.mode != TiiMode::Sensitive { None } else { power_tier(pc, sym, spread, noise, comb) };
+            if !(at_full || low || by_power.is_some()) || (by_power.is_none() && v[idx[0]] > SPREAD * fourth) {
                 continue;
             }
-            if !Self::blocks_alike(blocks, comb, &idx[..4]) || !Self::occupancy_fits(sym, spread, comb, &idx[..4]) {
+            let groups = by_power.clone().unwrap_or_else(|| idx[..4].to_vec());
+            if !Self::blocks_alike(blocks, comb, &groups) || !Self::occupancy_fits(sym, spread, comb, &groups) {
                 continue;
             }
-            if coherence(pc, comb, &idx[..4]) < COHERENCE {
+            if by_power.is_none() && coherence(pc, comb, &groups) < COHERENCE {
                 continue;
             }
             let mut pattern = 0u8;
-            for &b in &idx[..4] {
+            for &b in &groups {
                 pattern |= 0x80 >> b;
             }
             if let Some(main) = pattern_to_main(pattern) {
                 if at_full {
                     full.push((main, comb as u8));
                 }
-                let strength: f32 = idx[..4].iter().map(|&b| v[b]).sum::<f32>() / 4.0;
+                let strength: f32 = groups.iter().map(|&b| v[b]).sum::<f32>() / 4.0;
                 found.push(TiiCode {
                     main,
                     sub: comb as u8,
@@ -1493,6 +1541,47 @@ mod tests {
         drop_copies(&mut codes, &[(37, 6), (37, 7)]);
         let left: Vec<(u8, u8)> = codes.iter().map(|c| (c.main, c.sub)).collect();
         assert_eq!(left, vec![(37, 6), (22, 18), (37, 14), (37, 7)]);
+    }
+
+    /// A comb with a background in one phase in all its groups (a local
+    /// transmitter) and a code at `level` times the noise in another phase
+    /// (`phase` radians), its groups with power of their own `power`.
+    fn background_window(level: f32, phase: f32, power: f32) -> (Vec<f32>, Vec<Complex32>, Vec<(f32, f32)>) {
+        let (main, comb) = (1u8, 7usize);
+        let mags = vec![1.0f32; PAIRS];
+        let mut pc = real(&mags);
+        let mut sym = vec![(0.0f32, 0.0f32); PAIRS];
+        for b in (0..8usize).filter(|b| tii_pattern(main) & (0x80 >> b) != 0) {
+            pc[comb + 24 * b] += Complex32::from_polar(level, phase);
+            sym[comb + 24 * b] = (power / 2.0, power / 2.0);
+        }
+        let mags = pc.iter().map(|z| z.norm()).collect();
+        (mags, pc, sym)
+    }
+
+    /// The power tier: a code at the noise under a background in one phase
+    /// comes out; not one in the background's own phase (nothing left when
+    /// the background is taken off), not without power of its own, not in the
+    /// reliable mode.
+    #[test]
+    fn a_code_under_a_background_comes_out_of_the_power_tier() {
+        let found = |mode: TiiMode, (mags, pc, sym): (Vec<f32>, Vec<Complex32>, Vec<(f32, f32)>)| {
+            let mut dec = TiiDecoder::new();
+            dec.mode = mode;
+            let mut full = Vec::new();
+            let codes: Vec<(u8, u8)> =
+                dec.detect(&mags, &even(&mags), &pc, 1.0, &sym, 1.0, &mut full).iter().map(|c| (c.main, c.sub)).collect();
+            (codes, full)
+        };
+        // (its groups' magnitudes under the noise: no other tier takes it)
+        let w = background_window(1.3, 2.6, 2.0);
+        assert!(w.0[7 + 24 * 3] < 1.0, "magnitude {}", w.0[7 + 24 * 3]);
+        let (codes, full) = found(TiiMode::Sensitive, w);
+        assert_eq!(codes, vec![(1, 7)]);
+        assert!(full.is_empty(), "found at the full thresholds: {full:?}");
+        assert!(found(TiiMode::Sensitive, background_window(0.3, 0.0, 2.0)).0.is_empty(), "the background's own phase");
+        assert!(found(TiiMode::Sensitive, background_window(1.3, 2.6, 0.4)).0.is_empty(), "no power of its own");
+        assert!(found(TiiMode::Reliable, background_window(1.3, 2.6, 2.0)).0.is_empty(), "reliable mode");
     }
 
     /// A strong code over the noise for many results: nothing else, at any

@@ -350,7 +350,8 @@ function TiiNow() {
   }, [rows, selected, hello?.location, tii?.known, tii?.eid, snr])
 
   const sel = rows.find((r) => r.code === selected)
-  const noDb = (hello?.txdb.count ?? 0) === 0
+  // (no list of its own and none of the map's: the MagicDAB list answers codes as they are heard)
+  const noDb = (hello?.txdb.count ?? 0) === 0 && !hello?.txdb.remote && !hello?.txdb.magicdab
   // panels over the map that can be put away (a small screen: the map itself)
   const [panels, setPanels] = useState<Record<string, boolean>>(() => {
     try {
@@ -573,7 +574,7 @@ function TiiHistory() {
   }, [list])
 
   const now = Date.now() / 1000 + (heard?.offset ?? 0)
-  const noDb = (hello?.txdb.count ?? 0) === 0 && !hello?.txdb.remote
+  const noDb = (hello?.txdb.count ?? 0) === 0 && !hello?.txdb.remote && !hello?.txdb.magicdab
   const rows: HeardRow[] = useMemo(() => {
     const out: HeardRow[] = (heard?.rows ?? [])
       .filter((r) => now - r.heard <= win)

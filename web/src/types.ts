@@ -26,7 +26,7 @@ export interface Hello {
   location: { lat: number; lon: number } | null
   channels: ChannelInfo[]
   /** the transmitter base: the admin's CSV, the codes the MagicDAB list names, its sources (attribution) */
-  txdb: { count: number; updated: number | null; remote?: number; sources?: TxSource[] }
+  txdb: { count: number; updated: number | null; remote?: number; magicdab?: boolean; sources?: TxSource[] }
   opusBitrate: number
   /** a tuning password exists (trusted listeners tune while the tuner is locked) */
   tunePassword?: boolean
