@@ -119,6 +119,22 @@ Help, ideas, tunnels for your server and the multiplex changes heard by MagicDAB
   are built by `build/windows.sh`, `build/linux.sh`, `build/macos.sh` and
   `build/android.sh`.
 
+### Two tuners on one computer
+
+One MagicDAB uses one tuner. For a second tuner start a second copy with
+its own port and data folder; without them it only brings up the window of
+the copy already running. On Windows, a shortcut to the second copy:
+
+```
+"C:\MagicDAB2\magicdab.exe" --listen 0.0.0.0:3223 --data-dir "C:\MagicDAB2\data"
+```
+
+On Linux `./magicdab --listen 0.0.0.0:3223 --data-dir ./data2`; in Docker a
+second service in `docker-compose.yml` with another port (`"3223:8080"`) and
+its own data folder (`./data2:/data`).
+The second copy is at `http://localhost:3223`: in its Settings > Input pick
+the other tuner (a second RTL-SDR stick: device index 1).
+
 ### Docker on Linux
 
 For a receiver on a server, a NAS or a Raspberry Pi with a 64-bit system
