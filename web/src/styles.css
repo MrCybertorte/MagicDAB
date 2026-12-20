@@ -1711,6 +1711,52 @@ input[type='range'] {
   min-width: 82px;
 }
 
+/* (with a mouse: the list of channels opens in the page, at most this high
+   and scrolled to the current one; Chrome's own list of all 40 channels
+   went down past the window. A phone keeps the system's picker.) */
+@supports (appearance: base-select) {
+  @media not (pointer: coarse) {
+    .chan-row select,
+    .chan-row select::picker(select) {
+      appearance: base-select;
+    }
+    .chan-row select::picker-icon {
+      color: var(--text-secondary);
+      font-size: 11px;
+    }
+    .chan-row select::picker(select) {
+      max-height: min(60vh, 440px);
+      overflow-y: auto;
+      margin-top: 4px;
+      padding: 4px 0;
+      background: var(--bg-light);
+      color: var(--text);
+      border: 1px solid var(--divider-soft);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+    }
+    .chan-row select option {
+      padding: 4px 14px;
+    }
+    .chan-row select option::checkmark {
+      display: none;
+    }
+    .chan-row select option:hover,
+    .chan-row select option:focus-visible {
+      background: var(--list-hover);
+      outline: none;
+    }
+    .chan-row select option:checked {
+      background: var(--highlight);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .chan-row select option:disabled {
+      color: var(--text-disabled);
+    }
+  }
+}
+
 .chan-row .freq {
   flex: 1;
   text-align: center;
