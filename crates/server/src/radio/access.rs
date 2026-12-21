@@ -151,6 +151,9 @@ impl Radio {
         if let Some(v) = s.get("trustLocalProxies").and_then(|v| v.as_bool()) {
             a.trust_local_proxies = v;
         }
+        if let Some(v) = s.get("showStationListeners").and_then(|v| v.as_bool()) {
+            a.show_station_listeners = v;
+        }
         if let Some(v) = s.get("autoBanHours").and_then(|v| v.as_u64()) {
             a.auto_ban_hours = v.min(24 * 365) as u32;
         }
@@ -180,6 +183,9 @@ impl Radio {
             let who =
                 if cfg.trust_local_proxies { "this computer, the tunnel and this network" } else { "this computer and the tunnel only" };
             log::info!("addresses of listeners forwarded by a proxy: believed from {who}");
+        }
+        if cfg.show_station_listeners != before.show_station_listeners {
+            log::info!("listeners at the stations {}", if cfg.show_station_listeners { "shown" } else { "hidden" });
         }
         if cfg.auto_ban_hours != before.auto_ban_hours {
             log::info!("automatic bans: {}", if cfg.auto_ban_hours == 0 { "off".to_string() } else { format!("{} h", cfg.auto_ban_hours) });

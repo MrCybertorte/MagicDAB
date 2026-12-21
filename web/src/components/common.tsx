@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode, type RefObject } from 'react'
-import { Heart } from 'lucide-react'
+import { Headphones, Heart } from 'lucide-react'
 import { useStore } from '../store'
 import { dateTime, initials, playingService, serviceColor, whenShort } from '../util'
 import { useT } from '../i18n'
@@ -79,6 +79,21 @@ export function Logo({
 export function Flag({ code, size = 18 }: { code?: string | null; size?: number }) {
   if (!code) return null
   return <span className={`fi fi-${code.toLowerCase()}`} style={{ width: size * 1.33, height: size, display: 'inline-block' }} />
+}
+
+/** How many listen to a station of this receiver, when someone besides this
+ * listener does (the server counts the pages with the sound on). */
+export function ListenerCount({ sid }: { sid: number }) {
+  const t = useT()
+  const n = useStore((s) => s.stationListeners[sid] ?? 0)
+  const mine = useStore((s) => s.audioEnabled && s.selected?.sid === sid)
+  if (n - (mine ? 1 : 0) <= 0) return null
+  return (
+    <span className="listener-count" title={t('station_listeners').replace('{n}', String(n))}>
+      <Headphones aria-hidden="true" />
+      {n}
+    </span>
+  )
 }
 
 export function FavStar({ sid }: { sid: number }) {

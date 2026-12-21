@@ -45,6 +45,7 @@ mod follow;
 mod gate;
 mod gps;
 mod incoming;
+mod listening;
 mod login;
 mod newmux;
 mod outgoing;
@@ -541,6 +542,7 @@ pub struct Radio {
     monitor_told: HashSet<u64>,
     /// Statistics for admins (radio/stats.rs).
     stats: stats::State,
+    listening: listening::State,
     /// ETI recordings of multiplexes heard for the first time (radio/dxrec.rs).
     dxrec: dxrec::State,
     /// A multiplex never heard here, listened to for its report (radio/newmux.rs).
@@ -836,6 +838,7 @@ impl Radio {
             monitor_pushed: Instant::now(),
             monitor_told: HashSet::new(),
             stats: stats::State::new(),
+            listening: Default::default(),
             dxrec: dxrec::State::new(),
             newmux: None,
         }
@@ -1494,6 +1497,7 @@ impl Radio {
             self.scan_step();
         }
         self.stats_tick();
+        self.listening_tick();
         if let Some(v) = self.fm.as_mut().and_then(|f| f.due()) {
             self.hub.broadcast_all(text(&v));
         }

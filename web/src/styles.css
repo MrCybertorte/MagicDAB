@@ -1870,6 +1870,25 @@ input[type='range'] {
   margin-left: 0.7em;
 }
 
+/* how many listen to a station (when someone besides this listener does) */
+.listener-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 1px 7px;
+  margin-right: 4px;
+  border-radius: 10px;
+  background: var(--highlight);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.listener-count svg {
+  width: 13px;
+  height: 13px;
+}
 .star {
   border: none;
   background: none;

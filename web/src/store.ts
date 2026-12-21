@@ -265,6 +265,8 @@ export interface Store {
   changeLog: ChangeEvent[]
   /** Announcements the main receiver saw (annLog) */
   annLog: AnnLogEntry[]
+  /** How many listen to each station of this receiver, SId -> count (stationListeners) */
+  stationListeners: Record<number, number>
   epgIndex: Record<string, number>
   /** The services with a programme guide from RadioDNS (the internet), kept apart */
   epgIndexNet: Record<string, number>
@@ -424,6 +426,7 @@ export const useStore = create<Store>((set, get) => ({
   tpeg: {},
   changeLog: [],
   annLog: [],
+  stationListeners: {},
   epgIndex: {},
   epgIndexNet: {},
   epg: {},

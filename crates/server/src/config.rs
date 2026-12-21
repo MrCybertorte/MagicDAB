@@ -303,6 +303,9 @@ pub struct AccessConfig {
     /// listener's (access.rs: is_proxy). Off for a new installation; on for
     /// one from before the setting, where it always was so (Store::load).
     pub trust_local_proxies: bool,
+    /// Every listener sees how many listen to each station (counts only, no
+    /// one named; radio/listening.rs).
+    pub show_station_listeners: bool,
 }
 
 impl Default for AccessConfig {
@@ -315,6 +318,7 @@ impl Default for AccessConfig {
             allowed_channels: Vec::new(),
             tune_password_hash: None,
             trust_local_proxies: false,
+            show_station_listeners: true,
         }
     }
 }

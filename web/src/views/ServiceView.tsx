@@ -3,7 +3,7 @@ import { ArrowLeftRight, ChevronLeft, ChevronRight, Globe, ImageOff, Link2, List
 import { useStore, useChannelAllowed, followedLabel } from '../store'
 import type { SlideProgress } from '../store'
 import { useT } from '../i18n'
-import { Logo, Flag, FavStar, CacheTag, SignalBars, Tip, useDismiss, scrollIntoList, safeUrl } from '../components/common'
+import { Logo, Flag, FavStar, ListenerCount, CacheTag, SignalBars, Tip, useDismiss, scrollIntoList, safeUrl } from '../components/common'
 import { TuneLockButton } from '../components/TuneDialog'
 import { selectService, tune, stepChannel, tuningLocked } from '../actions'
 import { startRecording, stopRecording } from '../audio/recorder'
@@ -493,6 +493,7 @@ function ServicePanel({ svc }: { svc?: Service }) {
         <Logo label={svc.label} sid={svc.sid} plain={!!svc.scids} onClick={() => useStore.getState().set({ logoDialog: svc.sid })} />
         <div className="name" title={svc.long ?? svc.label}>{svc.long || svc.label}</div>
         <OtherMuxes svc={svc} />
+        <ListenerCount sid={svc.sid} />
         {!svc.scids && <FavStar sid={svc.sid} />}
       </div>
       {!!svc.scids && <div className="hint sp-secondary">{t('secondary_in').replace('{s}', parentLabel ?? '')}</div>}
@@ -800,6 +801,7 @@ function ServiceList() {
                   ) : null}
                 </div>
               </div>
+              <ListenerCount sid={s.sid} />
               <FavStar sid={s.sid} />
             </li>,
             // its secondary components, right under it
@@ -839,6 +841,7 @@ function ServiceList() {
                   {hex(r.sid)}, {r.channel}
                 </div>
               </div>
+              {r.channel === ensemble.channel && <ListenerCount sid={r.sid} />}
               <FavStar sid={r.sid} />
             </li>
           ))}

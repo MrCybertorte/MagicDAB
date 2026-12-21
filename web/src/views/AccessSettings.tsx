@@ -48,6 +48,7 @@ export default function AccessSettings() {
   const [asns, setAsns] = useField('blockedAsns', asnText(access?.blockedAsns))
   const [hours, setHours] = useField('autoBanHours', access?.autoBanHours ?? 24)
   const [proxies, setProxies] = useField('trustLocalProxies', !!access?.trustLocalProxies)
+  const [counts, setCounts] = useField('showStationListeners', access?.showStationListeners ?? true)
   const [adminPw, setAdminPw] = useField<string | null>('adminPassword', null)
   // (MAGICDAB_ADMIN_PASSWORD: a password set here lasts only until the next start)
   const passwordFromEnv = useStore((st) => !!st.settings?.passwordFromEnv)
@@ -61,6 +62,9 @@ export default function AccessSettings() {
       <Card title={t('set_card_tuning')}>
         <Row label={t('public_server')} hint={t('public_server_help')}>
           <Toggle checked={publicServer} onChange={setPublicServer} />
+        </Row>
+        <Row label={t('show_station_listeners')} hint={t('show_station_listeners_help')}>
+          <Toggle checked={counts} onChange={setCounts} />
         </Row>
         <Row label={t('tuner_lock')} hint={t('set_lock_hint')}>
           <Toggle checked={locked} onChange={setLocked} />

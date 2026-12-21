@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, ChevronDown, ChevronRight, Lock, Search, X } from 'lucide-react'
 import { useStore, load, save, useChannelAllowed, fixedChannelOf } from '../store'
 import { useT } from '../i18n'
-import { Logo, FavStar, SignalBars, Tip, scrollIntoList } from '../components/common'
+import { Logo, FavStar, ListenerCount, SignalBars, Tip, scrollIntoList } from '../components/common'
 import { selectService, tune, tuningLocked } from '../actions'
 import { ageShort, componentLabel, dlsKey, fullSid, hex, secondaries } from '../util'
 import type { EnsembleEntry, SecondaryEntry, ServiceEntry } from '../types'
@@ -297,6 +297,7 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
           </div>
         </div>
         {blocked && <Lock size={16} className="st-lock" />}
+        {onCurrent && !st.scids && <ListenerCount sid={st.sid} />}
         {!st.scids && <FavStar sid={st.sid} />}
       </li>
     )
@@ -377,6 +378,7 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
                   {(stationOf(s.sid, s.ecc)?.muxes.length ?? 1) - 1}
                 </span>
               )}
+              <ListenerCount sid={s.sid} />
               <FavStar sid={s.sid} />
             </li>,
             ...secondaries(s).map((c) => {
@@ -470,6 +472,7 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
                             </div>
                           </div>
                           {blocked && <Lock size={16} className="st-lock" />}
+                          {isCur && <ListenerCount sid={s.sid} />}
                           <FavStar sid={s.sid} />
                         </li>
                       )
@@ -513,6 +516,7 @@ export function StationBrowser({ full, panel }: { full?: boolean; panel?: boolea
                 <div className="st-name">{s.label}</div>
                 <div className="st-sub hint">{current}</div>
               </div>
+              <ListenerCount sid={s.sid} />
               <FavStar sid={s.sid} />
             </li>
           ))}
