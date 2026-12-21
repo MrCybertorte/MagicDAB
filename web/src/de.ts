@@ -836,7 +836,7 @@ export const de = {
   trust_proxies: "Reverse-Proxy im eigenen Netzwerk",
   station_listeners: "Hören diesen Sender: {n}",
   show_station_listeners: "Zuhörer bei den Sendern",
-  show_station_listeners_help: "Jeder sieht, wie viele jeden Sender hören, wenn außer ihm jemand zuhört. Nur Zahlen, keine Namen oder Adressen.",
+  show_station_listeners_help: "Jeder sieht, wie viele jeden Sender hören. Nur Zahlen, keine Namen oder Adressen.",
   trust_proxies_help: "Ein: Die Adressen der Zuhörer werden von einem Proxy auf einem anderen Computer oder in einem anderen Container des lokalen Netzwerks übernommen. Aus: Nur dieser Computer und der Tunnel werden berücksichtigt. Ohne einen solchen Proxy ausgeschaltet lassen: Dann kann ein Zuhörer aus dem lokalen Netzwerk keine fremde Adresse vortäuschen.",
   public_server: "Öffentlicher Server",
   public_server_help: "Aus: Jeder Besucher muss zuerst das Administrator- oder Tuning-Passwort eingeben und sieht und hört vorher nichts. Der Server wird nicht auf der Karte angezeigt.",

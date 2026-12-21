@@ -916,7 +916,7 @@ const en = {
   trust_proxies: 'Reverse proxy in my network',
   station_listeners: "Listening to this station: {n}",
   show_station_listeners: "Listeners at the stations",
-  show_station_listeners_help: "Everyone sees how many listen to each station, when someone besides them does. Counts only, no names or addresses.",
+  show_station_listeners_help: "Everyone sees how many listen to each station. Counts only, no names or addresses.",
   trust_proxies_help:
     'On: the addresses of listeners are taken from a proxy on another computer or in another container of the local network. Off: only from this computer and the tunnel. Leave it off without such a proxy: a listener of the local network cannot come under a made-up address then.',
   public_server: 'Public server',
@@ -2236,7 +2236,7 @@ const pl: Record<Key, string> = {
   trust_proxies: 'Reverse proxy w mojej sieci',
   station_listeners: "Słucha tej stacji: {n}",
   show_station_listeners: "Słuchacze przy stacjach",
-  show_station_listeners_help: "Każdy widzi, ilu słuchaczy ma każda stacja, gdy słucha jej ktoś poza nim. Same liczby, bez nicków i adresów.",
+  show_station_listeners_help: "Każdy widzi, ilu słuchaczy ma każda stacja. Same liczby, bez nicków i adresów.",
   trust_proxies_help:
     'Włączone: adresy słuchaczy są brane od proxy na innym komputerze albo w innym kontenerze sieci lokalnej. Wyłączone: tylko od tego komputera i tunelu. Bez takiego proxy zostaw wyłączone: słuchacz z sieci lokalnej nie podszyje się wtedy pod inny adres.',
   public_server: 'Serwer publiczny',

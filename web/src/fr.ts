@@ -851,7 +851,7 @@ export const fr = {
   trust_proxies: "Proxy inverse dans mon réseau",
   station_listeners: "Écoutent cette station : {n}",
   show_station_listeners: "Auditeurs des stations",
-  show_station_listeners_help: "Chacun voit combien écoutent chaque station, quand quelqu'un d'autre écoute aussi. Des nombres seulement, sans noms ni adresses.",
+  show_station_listeners_help: "Chacun voit combien écoutent chaque station. Des nombres seulement, sans noms ni adresses.",
   trust_proxies_help: "Activé : les adresses des auditeurs sont prises d'un proxy sur un autre ordinateur ou dans un autre conteneur du réseau local. Désactivé : seulement depuis cet ordinateur et le tunnel. Laissez-le désactivé sans un tel proxy : un auditeur du réseau local ne peut alors pas se présenter sous une fausse adresse.",
   public_server: "Serveur public",
   public_server_help: "Désactivé : chaque visiteur doit d'abord donner le mot de passe administrateur ou de syntonisation et ne voit ni n'entend rien avant ; le serveur n'est pas listé sur la carte.",

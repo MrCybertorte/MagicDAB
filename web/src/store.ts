@@ -267,6 +267,10 @@ export interface Store {
   annLog: AnnLogEntry[]
   /** How many listen to each station of this receiver, SId -> count (stationListeners) */
   stationListeners: Record<number, number>
+  /** The station the server counts this page for, in the same counts */
+  stationListenersOwn: number | null
+  /** The server shows the counts (Settings > Access) */
+  stationListenersOn: boolean
   epgIndex: Record<string, number>
   /** The services with a programme guide from RadioDNS (the internet), kept apart */
   epgIndexNet: Record<string, number>
@@ -427,6 +431,8 @@ export const useStore = create<Store>((set, get) => ({
   changeLog: [],
   annLog: [],
   stationListeners: {},
+  stationListenersOwn: null,
+  stationListenersOn: false,
   epgIndex: {},
   epgIndexNet: {},
   epg: {},

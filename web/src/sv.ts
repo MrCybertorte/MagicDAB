@@ -850,7 +850,7 @@ export const sv = {
   trust_proxies: "Omvänd proxy i mitt nätverk",
   station_listeners: "Lyssnar på den här stationen: {n}",
   show_station_listeners: "Lyssnare vid stationerna",
-  show_station_listeners_help: "Alla ser hur många som lyssnar på varje station när någon annan också lyssnar. Bara antal, inga namn eller adresser.",
+  show_station_listeners_help: "Alla ser hur många som lyssnar på varje station. Bara antal, inga namn eller adresser.",
   trust_proxies_help: "På: lyssnarnas adresser tas från en proxy på en annan dator eller i en annan container i det lokala nätverket. Av: bara från den här datorn och tunneln. Låt den vara av utan en sådan proxy: då kan en lyssnare i det lokala nätverket inte komma med en påhittad adress.",
   public_server: "Offentlig server",
   public_server_help: "Av: varje besökare anger först administratörslösenordet eller inställningslösenordet och ser och hör inget innan dess; servern visas inte på kartan.",

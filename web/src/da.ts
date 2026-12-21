@@ -850,7 +850,7 @@ export const da = {
   trust_proxies: "Reverse proxy på mit netværk",
   station_listeners: "Lytter til denne station: {n}",
   show_station_listeners: "Lyttere ved stationerne",
-  show_station_listeners_help: "Alle kan se, hvor mange der lytter til hver station, når andre også lytter. Kun tal, ingen navne eller adresser.",
+  show_station_listeners_help: "Alle kan se, hvor mange der lytter til hver station. Kun tal, ingen navne eller adresser.",
   trust_proxies_help: "Til: lytternes adresser tages fra en proxy på en anden computer eller i en anden container på det lokale netværk. Fra: kun fra denne computer og tunnelen. Lad den være slået fra uden sådan en proxy: så kan en lytter på det lokale netværk ikke komme med en opdigtet adresse.",
   public_server: "Offentlig server",
   public_server_help: "Fra: hver besøgende angiver først administratoradgangskoden eller tuningadgangskoden og ser og hører intet før; serveren vises ikke på kortet.",

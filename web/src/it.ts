@@ -850,7 +850,7 @@ export const it = {
   trust_proxies: "Reverse proxy nella mia rete",
   station_listeners: "Ascoltano questa stazione: {n}",
   show_station_listeners: "Ascoltatori delle stazioni",
-  show_station_listeners_help: "Ognuno vede quanti ascoltano ogni stazione, quando la ascolta anche qualcun altro. Solo numeri, niente nomi o indirizzi.",
+  show_station_listeners_help: "Ognuno vede quanti ascoltano ogni stazione. Solo numeri, niente nomi o indirizzi.",
   trust_proxies_help: "Acceso: gli indirizzi degli ascoltatori vengono presi da un proxy su un altro computer o in un altro container della rete locale. Spento: solo da questo computer e dal tunnel. Lascialo spento senza un proxy del genere: così un ascoltatore della rete locale non può presentarsi con un indirizzo inventato.",
   public_server: "Server pubblico",
   public_server_help: "Spento: ogni visitatore inserisce prima la password dell'amministratore o quella di sintonia e fino ad allora non vede e non sente nulla; il server non è sulla mappa.",

@@ -841,7 +841,7 @@ export const ga = {
   trust_proxies: "Seachfhreastalaí droim ar ais i mo líonra",
   station_listeners: "Ag éisteacht leis an stáisiún seo: {n}",
   show_station_listeners: "Éisteoirí ag na stáisiúin",
-  show_station_listeners_help: "Feiceann gach duine cé mhéad atá ag éisteacht le gach stáisiún nuair a bhíonn duine eile ag éisteacht freisin. Uimhreacha amháin, gan ainmneacha ná seoltaí.",
+  show_station_listeners_help: "Feiceann gach duine cé mhéad atá ag éisteacht le gach stáisiún. Uimhreacha amháin, gan ainmneacha ná seoltaí.",
   trust_proxies_help: "Air: tógtar seoltaí na n-éisteoirí ó sheachfhreastalaí ar ríomhaire eile nó i gcoimeádán eile den líonra áitiúil. As: ón ríomhaire seo agus ón tollán amháin. Fág as é gan seachfhreastalaí den sórt sin: ní féidir le héisteoir den líonra áitiúil teacht faoi sheoladh bréige ansin.",
   public_server: "Freastalaí poiblí",
   public_server_help: "As: tugann gach cuairteoir pasfhocal an riarthóra nó an pasfhocal tiúnta ar dtús agus ní fheiceann ná ní chloiseann sé faic roimhe sin; níl an freastalaí liostaithe ar an léarscáil.",

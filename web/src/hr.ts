@@ -850,7 +850,7 @@ export const hr = {
   trust_proxies: "Obrnuti proxy u mojoj mreži",
   station_listeners: "Sluša ovu postaju: {n}",
   show_station_listeners: "Slušatelji uz postaje",
-  show_station_listeners_help: "Svatko vidi koliko ljudi sluša svaku postaju kad je sluša i netko drugi. Samo brojevi, bez imena i adresa.",
+  show_station_listeners_help: "Svatko vidi koliko ljudi sluša svaku postaju. Samo brojevi, bez imena i adresa.",
   trust_proxies_help: "Uključeno: adrese slušatelja uzimaju se iz proxyja na drugom računalu ili u drugom spremniku lokalne mreže. Isključeno: samo s ovog računala i iz tunela. Bez takvog proxyja ostavite isključeno: slušatelj iz lokalne mreže tada ne može doći s izmišljenom adresom.",
   public_server: "Javni poslužitelj",
   public_server_help: "Isključeno: svaki posjetitelj najprije upisuje lozinku administratora ili lozinku za ugađanje i dotad ništa ne vidi ni ne čuje; poslužitelj nije na karti.",

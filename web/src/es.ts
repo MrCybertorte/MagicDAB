@@ -850,7 +850,7 @@ export const es = {
   trust_proxies: "Proxy inverso en mi red",
   station_listeners: "Escuchan esta emisora: {n}",
   show_station_listeners: "Oyentes de las emisoras",
-  show_station_listeners_help: "Cada uno ve cuántos escuchan cada emisora, cuando la escucha alguien más. Solo números, sin nombres ni direcciones.",
+  show_station_listeners_help: "Cada uno ve cuántos escuchan cada emisora. Solo números, sin nombres ni direcciones.",
   trust_proxies_help: "Activado: las direcciones de los oyentes se toman de un proxy en otro ordenador o en otro contenedor de la red local. Desactivado: solo de este ordenador y del túnel. Déjalo desactivado si no hay tal proxy: así un oyente de la red local no puede llegar con una dirección inventada.",
   public_server: "Servidor público",
   public_server_help: "Desactivado: cada visitante introduce primero la contraseña de administrador o la de sintonía y hasta entonces no ve ni oye nada; el servidor no aparece en el mapa.",

@@ -850,7 +850,7 @@ export const nl = {
   trust_proxies: "Reverse proxy in mijn netwerk",
   station_listeners: "Luisteren naar deze zender: {n}",
   show_station_listeners: "Luisteraars bij de zenders",
-  show_station_listeners_help: "Iedereen ziet hoeveel er naar elke zender luisteren, als iemand anders dan hijzelf luistert. Alleen aantallen, geen namen of adressen.",
+  show_station_listeners_help: "Iedereen ziet hoeveel er naar elke zender luisteren. Alleen aantallen, geen namen of adressen.",
   trust_proxies_help: "Aan: de adressen van luisteraars worden overgenomen van een proxy op een andere computer of in een andere container van het lokale netwerk. Uit: alleen van deze computer en de tunnel. Laat het uit zonder zo'n proxy: een luisteraar in het lokale netwerk kan dan niet onder een verzonnen adres binnenkomen.",
   public_server: "Openbare server",
   public_server_help: "Uit: elke bezoeker geeft eerst het beheerderswachtwoord of het afstemwachtwoord en ziet en hoort daarvoor niets; de server staat niet op de kaart.",

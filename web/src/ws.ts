@@ -325,7 +325,7 @@ function handleText(m: any) {
       st.set({ annLog: m.entries ?? [] })
       break
     case 'stationListeners':
-      st.set({ stationListeners: Object.fromEntries((m.counts ?? []) as [number, number][]) })
+      st.set({ stationListeners: Object.fromEntries((m.counts ?? []) as [number, number][]), stationListenersOwn: m.own ?? null, stationListenersOn: !!m.on })
       break
     case 'change':
       st.set({ changeLog: [m.event, ...st.changeLog].slice(0, 500) })

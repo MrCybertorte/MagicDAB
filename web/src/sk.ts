@@ -850,7 +850,7 @@ export const sk = {
   trust_proxies: "Reverse proxy v mojej sieti",
   station_listeners: "Počúva túto stanicu: {n}",
   show_station_listeners: "Poslucháči pri staniciach",
-  show_station_listeners_help: "Každý vidí, koľko ľudí počúva každú stanicu, keď ju počúva aj niekto iný. Len počty, bez mien a adries.",
+  show_station_listeners_help: "Každý vidí, koľko ľudí počúva každú stanicu. Len počty, bez mien a adries.",
   trust_proxies_help: "Zapnuté: adresy poslucháčov sa berú z proxy na inom počítači alebo v inom kontajneri miestnej siete. Vypnuté: len z tohto počítača a z tunela. Bez takej proxy nechajte vypnuté: poslucháč z miestnej siete potom nemôže prísť pod vymyslenou adresou.",
   public_server: "Verejný server",
   public_server_help: "Vypnuté: každý návštevník najprv zadá heslo správcu alebo heslo na ladenie a dovtedy nič nevidí ani nepočuje; server nie je na mape.",

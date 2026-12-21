@@ -81,13 +81,16 @@ export function Flag({ code, size = 18 }: { code?: string | null; size?: number 
   return <span className={`fi fi-${code.toLowerCase()}`} style={{ width: size * 1.33, height: size, display: 'inline-block' }} />
 }
 
-/** How many listen to a station of this receiver, when someone besides this
- * listener does (the server counts the pages with the sound on). */
+/** How many listen to a station of this receiver, this listener too (the
+ * server counts the pages with the sound on and says which station it counted
+ * this one for; between its counts this page stands where it listens now). */
 export function ListenerCount({ sid }: { sid: number }) {
   const t = useT()
-  const n = useStore((s) => s.stationListeners[sid] ?? 0)
-  const mine = useStore((s) => s.audioEnabled && s.selected?.sid === sid)
-  if (n - (mine ? 1 : 0) <= 0) return null
+  const on = useStore((s) => s.stationListenersOn)
+  const counted = useStore((s) => (s.stationListeners[sid] ?? 0) - (s.stationListenersOwn === sid ? 1 : 0))
+  const here = useStore((s) => s.audioEnabled && s.selected?.sid === sid)
+  const n = counted + (here ? 1 : 0)
+  if (!on || n <= 0) return null
   return (
     <span className="listener-count" title={t('station_listeners').replace('{n}', String(n))}>
       <Headphones aria-hidden="true" />

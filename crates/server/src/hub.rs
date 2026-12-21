@@ -3,7 +3,7 @@
 use magicdab_dab::receiver::ServiceKey;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -508,16 +508,11 @@ impl Hub {
         self.clients.lock().values().filter(|c| c.slot == slot && c.audio && !c.gated).filter_map(|c| Some((c.id, c.service?))).collect()
     }
 
-    /// How many clients listen (sound on) to each station of each receiver:
-    /// slot -> SId -> count (a secondary component counts for its station).
-    pub fn station_counts(&self) -> HashMap<u32, BTreeMap<u32, usize>> {
-        let mut out: HashMap<u32, BTreeMap<u32, usize>> = HashMap::new();
-        for c in self.clients.lock().values() {
-            if let (true, false, Some(s)) = (c.audio, c.gated, c.service) {
-                *out.entry(c.slot).or_default().entry(s.sid).or_default() += 1;
-            }
-        }
-        out
+    /// Every client with its receiver and the station it counts as a listener
+    /// of (sound on; a secondary component counts for its station), all read
+    /// at one moment.
+    pub fn listening(&self) -> Vec<(u64, u32, Option<u32>)> {
+        self.clients.lock().values().map(|c| (c.id, c.slot, if c.audio && !c.gated { c.service.map(|s| s.sid) } else { None })).collect()
     }
 
     /// What the program's own sound output plays (slot, service): the station
