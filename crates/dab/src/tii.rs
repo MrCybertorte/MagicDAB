@@ -331,6 +331,23 @@ const POWER_OTHER: f32 = 0.5;
 const POWER_COHERENCE: f32 = 0.97;
 const POWER_RESIDUAL: f32 = 1.0;
 
+/// The power tier takes a comb background off, so it runs only where there
+/// is one: in the median comb the eight groups at least this much in one
+/// phase (`coherence`). Next to a transmitter 40 dB over the noise that is
+/// 0.97 to 0.99; with no such transmitter it stays under 0.7, and there the
+/// tier took noise for codes (among them copies of the strong code on other
+/// combs, in its pattern).
+const POWER_BACKGROUND: f32 = 0.9;
+
+/// The coherence of all eight groups in the median comb: near 1 where a
+/// strong transmitter puts a background in one phase into every comb.
+fn comb_background(pc: &[Complex32]) -> f32 {
+    let all: Vec<usize> = (0..8).collect();
+    let mut c: Vec<f32> = (0..24).map(|comb| coherence(pc, comb, &all)).collect();
+    c.sort_by(|a, b| a.total_cmp(b));
+    c[12]
+}
+
 /// The groups of `comb` the power tier takes (see `POWER_TIER`), if any.
 fn power_tier(pc: &[Complex32], sym: &[(f32, f32)], spread: f32, noise: f32, comb: usize) -> Option<Vec<usize>> {
     if spread <= 0.0 {
@@ -832,6 +849,7 @@ impl TiiDecoder {
             TiiMode::Sensitive => (3.0, 1.5),
             TiiMode::Reliable => (8.0, 3.0),
         };
+        let background = self.mode == TiiMode::Sensitive && comb_background(pc) >= POWER_BACKGROUND;
         let mut found = Vec::new();
         for comb in 0..24usize {
             let v: Vec<f32> = (0..8).map(|b| mags[comb + 24 * b]).collect();
@@ -846,7 +864,7 @@ impl TiiDecoder {
                 && coherence(pc, comb, &idx[..4]) >= LOW_COHERENCE
                 && power_excess(sym, spread, comb, &idx[..4]) >= LOW_POWER;
             // (the power tier: groups of their own choice, the background taken off)
-            let by_power = if at_full || low || self.mode != TiiMode::Sensitive { None } else { power_tier(pc, sym, spread, noise, comb) };
+            let by_power = if at_full || low || !background { None } else { power_tier(pc, sym, spread, noise, comb) };
             if !(at_full || low || by_power.is_some()) || (by_power.is_none() && v[idx[0]] > SPREAD * fourth) {
                 continue;
             }
@@ -1582,6 +1600,15 @@ mod tests {
         assert!(found(TiiMode::Sensitive, background_window(0.3, 0.0, 2.0)).0.is_empty(), "the background's own phase");
         assert!(found(TiiMode::Sensitive, background_window(1.3, 2.6, 0.4)).0.is_empty(), "no power of its own");
         assert!(found(TiiMode::Reliable, background_window(1.3, 2.6, 2.0)).0.is_empty(), "reliable mode");
+        // the same comb with the other combs holding noise in all phases: no
+        // background to take off, no code
+        let (_, mut pc, sym) = background_window(1.3, 2.6, 2.0);
+        for (i, z) in pc.iter_mut().enumerate().filter(|(i, _)| i % 24 != 7) {
+            *z = Complex32::from_polar(1.0, i as f32 * 2.399);
+        }
+        let mags: Vec<f32> = pc.iter().map(|z| z.norm()).collect();
+        assert!(comb_background(&pc) < POWER_BACKGROUND, "background {}", comb_background(&pc));
+        assert!(found(TiiMode::Sensitive, (mags, pc, sym)).0.is_empty(), "no comb background");
     }
 
     /// A strong code over the noise for many results: nothing else, at any
