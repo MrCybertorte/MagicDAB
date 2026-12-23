@@ -764,6 +764,95 @@ impl Radio {
         })
     }
 
+    /// Opens one configured physical SDR as a persistent receiver slot.
+    fn open_tuner_slot(&self, receiver: &crate::config::ReceiverConfig, channel: &str, id: u32) -> Result<Slot, String> {
+        let frequency = channel_frequency(channel).ok_or("unknown channel")?;
+        if matches!(receiver.device, DeviceConfig::None | DeviceConfig::RawFile { .. } | DeviceConfig::Dtr100) {
+            return Err("an additional receiver must provide IQ samples (RTL-SDR, rtl_tcp, HackRF or SoapySDR)".into());
+        }
+        let rx = ReceiverHandle::start();
+        rx.send(RxCommand::TiiMode(self.settings.tii_mode));
+        rx.send(RxCommand::DataServices(self.settings.spi));
+        rx.send(RxCommand::BackgroundPad(self.settings.background_pad));
+        let mut dev = super::device::open_device(&receiver.device, receiver.ppm);
+        dev.set_gain_mode(receiver.gain.clone());
+        let queue = rx.queue.clone();
+        let callback: magicdab_sdr::SampleCallback = Arc::new(move |samples| queue.push(samples));
+        dev.start(frequency * 1000, callback)?;
+        let label = if receiver.label.trim().is_empty() {
+            receiver.id.clone()
+        } else {
+            receiver.label.trim().to_string()
+        };
+        Ok(Slot {
+            url: format!("receiver://{}", receiver.id),
+            frequency,
+            receiver_id: receiver.id.clone(),
+            receiver_label: label,
+            rx,
+            input: Input::Tuner(dev),
+            ensemble: Arc::new(Ensemble::default()),
+            labels: Arc::new(LongLabels::new()),
+            ensemble_msg: None,
+            ensemble_changed: Instant::now(),
+            services: HashMap::new(),
+            decoding: HashSet::new(),
+            wants: HashMap::new(),
+            recording: Vec::new(),
+            audio: AudioHub::for_slot(self.settings.opus_bitrate, id),
+            signal: SignalInfo::default(),
+            time: None,
+            data_progress: DataProgress::new(),
+            gallery: Default::default(),
+            pending_clears: HashMap::new(),
+            opened: Instant::now(),
+            list_dirty: None,
+            journaline: HashMap::new(),
+            tpeg: std::collections::BTreeMap::new(),
+            side: None,
+            side_signal: None,
+            tii: None,
+            tii_codes: Vec::new(),
+            tii_count: HashMap::new(),
+            spectrum_on: false,
+        })
+    }
+
+    /// Starts every enabled additional receiver from settings. These slots
+    /// are persistent and do not consume the listener side-slot limit.
+    pub(super) fn start_configured_receivers(&mut self) {
+        let mut ids = HashSet::new();
+        let mut devices = vec![self.settings.device.clone()];
+        for receiver in self.settings.receivers.clone() {
+            if !receiver.enabled {
+                continue;
+            }
+            let id = receiver.id.trim();
+            if id.is_empty() || !ids.insert(id.to_string()) {
+                log::warn!("additional receiver skipped: its ID is empty or duplicated");
+                continue;
+            }
+            let Some(channel) = band_channel(&receiver.channel) else {
+                log::warn!("additional receiver {} skipped: invalid DAB channel {}", receiver.id, receiver.channel);
+                continue;
+            };
+            if devices.iter().any(|d| d == &receiver.device) {
+                log::warn!("additional receiver {} skipped: the same device configuration is already in use", receiver.id);
+                continue;
+            }
+            devices.push(receiver.device.clone());
+            let slot_id = self.slots.next_id();
+            match self.open_tuner_slot(&receiver, &channel, slot_id) {
+                Ok(slot) => {
+                    self.slots.open(&channel, Kind::Tuner, slot);
+                    log::info!("additional receiver {} ({}) started on {channel}", receiver.id, receiver.label);
+                }
+                Err(e) => log::error!("additional receiver {} could not start: {e}", receiver.id),
+            }
+        }
+        self.update_side_decoding();
+    }
+
     /// A receiver playing a DX recording (an .eti file) for a listener, with
     /// the settings of the main one; `ch` is the channel it was recorded on.
     pub(super) fn open_playback_slot(&self, ch: &str, id: u32, path: &std::path::Path) -> Result<Slot, String> {
@@ -805,6 +894,9 @@ impl Radio {
             side,
             side_signal: None,
             tii: None,
+            tii_codes: Vec::new(),
+            tii_count: HashMap::new(),
+            spectrum_on: false,
         })
     }
 
