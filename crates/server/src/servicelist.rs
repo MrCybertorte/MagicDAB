@@ -106,6 +106,19 @@ fn scrambled(s: &Service) -> bool {
     s.ca_id != 0 || s.primary().is_some_and(|c| c.ca)
 }
 
+/// One receiver's independent observation of an ensemble.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReceptionEntry {
+    pub receiver_id: String,
+    pub label: String,
+    pub last_seen: i64,
+    pub snr: f32,
+    pub tii: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tii_heard: BTreeMap<String, i64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnsembleEntry {
@@ -126,6 +139,10 @@ pub struct EnsembleEntry {
     /// TII_FORGET leaves (a code the decoder once made up does not stay).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tii_heard: BTreeMap<String, i64>,
+    /// Independent reception measurements, keyed by receiver ID.
+    /// Empty on old service-list files until a receiver hears the ensemble again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receptions: Vec<ReceptionEntry>,
     /// The sub-channels, by start.
     #[serde(default)]
     pub subchannels: Vec<SubchEntry>,
@@ -224,17 +241,62 @@ impl ServiceList {
         }
     }
 
-    /// Insert or replace the entry of an ensemble received on `channel`.
+    /// Insert or replace the entry of an ensemble received on channel.
     /// Returns true when the list changed.
-    /// The receiver hears `eid` on `channel` now: the entry's time and signal
-    /// are refreshed (also while nothing else in it changes) and the TII codes
-    /// decoded join its own (the oldest go beyond TII_KEPT). True when a code
-    /// is new: worth saving and sending.
     pub fn heard(&mut self, channel: &str, eid: u16, snr: f32, tii: &[String]) -> bool {
+        self.heard_from(channel, eid, "main", "Main receiver", snr, tii)
+    }
+
+    /// Notes TII and signal measurements without mixing the antennas together.
+    /// Legacy aggregate fields are still updated for older clients.
+    pub fn heard_from(
+        &mut self,
+        channel: &str,
+        eid: u16,
+        receiver_id: &str,
+        receiver_label: &str,
+        snr: f32,
+        tii: &[String],
+    ) -> bool {
         let Some(e) = self.ensembles.iter_mut().find(|e| e.channel == channel && e.eid == eid) else { return false };
         let t = now();
         e.last_seen = t;
         e.snr = snr;
+        let mut reception_changed = false;
+        if !receiver_id.is_empty() {
+            let index = e.receptions.iter().position(|r| r.receiver_id == receiver_id);
+            let r = if let Some(i) = index {
+                &mut e.receptions[i]
+            } else {
+                e.receptions.push(ReceptionEntry {
+                    receiver_id: receiver_id.to_string(),
+                    label: receiver_label.to_string(),
+                    last_seen: t,
+                    snr,
+                    tii: Vec::new(),
+                    tii_heard: BTreeMap::new(),
+                });
+                e.receptions.last_mut().expect("reception was just inserted")
+            };
+            r.label = receiver_label.to_string();
+            r.last_seen = t;
+            r.snr = snr;
+            for code in tii {
+                if !r.tii.contains(code) {
+                    r.tii.push(code.clone());
+                    reception_changed = true;
+                }
+                r.tii_heard.insert(code.clone(), t);
+            }
+            let before = r.tii.len();
+            r.tii.retain(|c| r.tii_heard.get(c).is_some_and(|&h| t - h <= TII_FORGET));
+            reception_changed |= r.tii.len() != before;
+            if r.tii.len() > TII_KEPT {
+                let extra = r.tii.len() - TII_KEPT;
+                r.tii.drain(..extra);
+            }
+            r.tii_heard.retain(|c, _| r.tii.contains(c));
+        }
         let mut added = false;
         for code in tii {
             if !e.tii.contains(code) {
@@ -255,10 +317,23 @@ impl ServiceList {
             e.tii.drain(..extra);
         }
         e.tii_heard.retain(|c, _| e.tii.contains(c));
-        added || forgot
+        added || forgot || reception_changed
     }
 
     pub fn update(&mut self, channel: &str, frequency: u32, ens: &Ensemble, snr: f32) -> bool {
+        self.update_from(channel, frequency, ens, snr, "main", "Main receiver")
+    }
+
+    /// Updates the shared ensemble/service record and one receiver's observation.
+    pub fn update_from(
+        &mut self,
+        channel: &str,
+        frequency: u32,
+        ens: &Ensemble,
+        snr: f32,
+        receiver_id: &str,
+        receiver_label: &str,
+    ) -> bool {
         let Some(eid) = ens.eid else { return false };
         let label = ens.label.as_ref().map(|l| l.text.clone()).unwrap_or_default();
         if label.is_empty() {
@@ -346,6 +421,7 @@ impl ServiceList {
             snr,
             tii: Vec::new(),
             tii_heard: BTreeMap::new(),
+            receptions: Vec::new(),
             subchannels,
             data,
             secondary,
@@ -357,6 +433,7 @@ impl ServiceList {
         let complete = ens.services.values().filter(|s| s.is_audio()).all(|s| s.label.is_some());
         let mut entry = entry;
         if let Some(old) = self.ensembles.iter().find(|e| e.channel == channel && e.eid == eid) {
+            entry.receptions = old.receptions.clone();
             entry.sure |= old.sure;
             if !complete {
                 for svc in &old.services {
@@ -397,6 +474,24 @@ impl ServiceList {
                 {
                     s.format = o.format.clone();
                 }
+            }
+        }
+        if !receiver_id.is_empty() {
+            let t = now();
+            let index = entry.receptions.iter().position(|r| r.receiver_id == receiver_id);
+            if let Some(i) = index {
+                entry.receptions[i].label = receiver_label.to_string();
+                entry.receptions[i].last_seen = t;
+                entry.receptions[i].snr = snr;
+            } else {
+                entry.receptions.push(ReceptionEntry {
+                    receiver_id: receiver_id.to_string(),
+                    label: receiver_label.to_string(),
+                    last_seen: t,
+                    snr,
+                    tii: Vec::new(),
+                    tii_heard: BTreeMap::new(),
+                });
             }
         }
         // this multiplex under a former EId (same name) gives way to it
