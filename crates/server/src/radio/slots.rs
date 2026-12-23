@@ -8,7 +8,7 @@
 //! stays with the main one.
 
 use super::{
-    data_progress_json, dls_json, dls_lines_json, format_json, note_data_progress, send_service_state, service_label, signal_json,
+    data_progress_json, dls_json, dls_lines_json, format_json, note_data_progress, r1, send_service_state, service_label, signal_json,
     slide_category, slide_header, slide_key, slide_progress_json, slideshow_app, stats_json, time_json, xpad_ua, DataProgress, Radio,
     ServiceState,
 };
@@ -20,7 +20,7 @@ use crate::fmradio::FM_SID;
 use crate::hub::{binary, text, Out, BIN_ENCODED, BIN_IMAGE, BIN_SPECTRUM};
 use crate::view::{self, LongLabels};
 use crossbeam_channel::Receiver;
-use magicdab_dab::consts::{canonical_channel, channel_frequency};
+use magicdab_dab::consts::{canonical_channel, channel_frequency, T_G};
 use magicdab_dab::dls::DynamicLabel;
 use magicdab_dab::ensemble::{DabTime, Ensemble};
 use magicdab_dab::receiver::{ReceiverHandle, RxCommand, RxEvent, ServiceKey, SignalInfo};
@@ -464,7 +464,7 @@ impl Radio {
         self.settings.listener_multiplex
             && self.settings.listener_multiplex_limit > 0
             && self.fixed_channel.is_none()
-            && !self.mapped_channels().is_empty()
+            && (!self.mapped_channels().is_empty() || self.slots.iter().any(|e| e.kind == Kind::Tuner))
     }
 
     /// A tune of `client` to `channel` goes to a receiver of the listener's
@@ -474,7 +474,10 @@ impl Radio {
     pub(super) fn own_multiplex(&self, client: u64, channel: &str) -> bool {
         self.own_multiplex_on()
             && (!self.hub.is_admin(client) || !self.has_tuner())
-            && self.mapped_channels().iter().any(|c| c.eq_ignore_ascii_case(channel))
+            && (
+                self.mapped_channels().iter().any(|c| c.eq_ignore_ascii_case(channel))
+                || self.slots.find(channel).is_some_and(|e| e.kind == Kind::Tuner)
+            )
     }
 
     /// The side slot a client listens to (none: the main receiver).
@@ -777,10 +780,10 @@ impl Radio {
         rx.send(RxCommand::DataServices(self.settings.spi));
         rx.send(RxCommand::BackgroundPad(self.settings.background_pad));
         let mut dev = super::device::open_device(&receiver.device, receiver.ppm);
-        dev.set_gain_mode(receiver.gain.clone());
         let queue = rx.queue.clone();
         let callback: magicdab_sdr::SampleCallback = Arc::new(move |samples| queue.push(samples));
         dev.start(frequency * 1000, callback)?;
+        dev.set_gain_mode(receiver.gain.clone());
         let label = if receiver.label.trim().is_empty() {
             receiver.id.clone()
         } else {

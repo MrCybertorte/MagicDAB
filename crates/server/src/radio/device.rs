@@ -131,20 +131,12 @@ impl Radio {
     }
 
     pub(super) fn mapped_channels(&self) -> Vec<String> {
-        let mut channels: Vec<String> = self.settings
+        self.settings
             .channel_maps
             .iter()
             .filter(|m| etiinput::Source::parse(&m.url).is_some() || m.file().is_some())
             .map(|m| m.channel.clone())
-            .collect();
-        channels.extend(
-            self.settings
-                .receivers
-                .iter()
-                .filter(|r| r.enabled && channel_frequency(&r.channel).is_some())
-                .map(|r| r.channel.clone()),
-        );
-        channels
+            .collect()
     }
 
     /// Recording played as the tuner of `channel`.

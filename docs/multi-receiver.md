@@ -19,10 +19,12 @@ therefore provide live RF measurements such as SNR, spectrum and TII.
 
 ## Initial milestone (Linux)
 
-The first end-to-end milestone is deliberately limited to two physical RTL-SDR
-receivers in one MagicDAB process:
+The first end-to-end milestone uses the hardware already available on the
+Schalkau Linux host: one RTL-SDR stick and one HackRF One, in one MagicDAB
+process. The existing main receiver remains receiver 0; the additional
+receiver is configured as a persistent physical slot.
 
-- discover both sticks and configure them independently;
+- open and configure the RTL-SDR and HackRF independently;
 - assign each receiver a stable ID and a human-readable antenna label;
 - tune each receiver to a different DAB channel at the same time;
 - run one DAB demodulator per device;
@@ -130,8 +132,9 @@ same device twice.
 2. **Receiver model** — introduce a typed receiver collection and event
    dispatch keyed by receiver ID. Keep a single configured receiver behavior
    unchanged.
-3. **Two RTL-SDRs on Linux** — open two distinct devices, tune independently,
-   receive concurrently, and report independent status/SNR/TII.
+3. **RTL-SDR + HackRF on Linux** — open one of each backend, tune independently,
+   receive concurrently, and report independent status/SNR/TII. The initial
+   Schalkau validation is this mixed-device configuration.
 4. **Shared ensemble index** — aggregate identical ensembles and services while
    preserving per-receiver observation records and backward-compatible JSON.
 5. **Web interface** — receiver cards/selection, antenna labels, per-receiver
@@ -146,7 +149,7 @@ same device twice.
 ## Acceptance criteria for the first Linux milestone
 
 - One MagicDAB process and one HTTP port only.
-- Two different RTL-SDR devices are open at the same time.
+- One RTL-SDR and one HackRF are open at the same time.
 - Each receiver can be tuned without changing the other receiver's frequency.
 - Each receiver reports independent lock/sync and SNR.
 - TII codes remain attributed to the receiver that decoded them.
@@ -167,7 +170,8 @@ same device twice.
 ## Test strategy
 
 Start with unit tests and a deterministic sample/recording test path, then use
-two physical RTL-SDR sticks on a dedicated Linux test instance. Follow with a
-mixed RTL-SDR/HackRF test. Record CPU use, dropped samples, USB topology and
+the Schalkau Linux test host with one RTL-SDR and one HackRF. Test both devices
+on different DAB channels, then swap their configured roles if the SDR drivers
+and USB topology permit. Record CPU use, dropped samples, USB topology and
 device reconnect behavior. The production Schalkau instance and its data
 directory are not test targets.
