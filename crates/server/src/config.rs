@@ -107,6 +107,35 @@ pub struct NotifyMute {
     pub services: Vec<Muted>,
 }
 
+/// An additional physical DAB receiver. The primary receiver remains the
+/// existing device setting; entries here are independent receiver engines.
+/// IDs are stable keys for per-receiver reception observations.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReceiverConfig {
+    pub id: String,
+    pub label: String,
+    pub channel: String,
+    pub device: DeviceConfig,
+    pub gain: GainMode,
+    pub ppm: i32,
+    pub enabled: bool,
+}
+
+impl Default for ReceiverConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            channel: "5C".into(),
+            device: DeviceConfig::default(),
+            gain: GainMode::Software,
+            ppm: 0,
+            enabled: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -114,6 +143,9 @@ pub struct Settings {
     /// Server description (markdown), shown in the UI, link previews and /static_data.
     pub description: String,
     pub device: DeviceConfig,
+    /// Additional physical tuners in the same MagicDAB process.
+    /// Empty keeps the historical single-receiver behavior.
+    pub receivers: Vec<ReceiverConfig>,
     pub gain: GainMode,
     pub ppm: i32,
     /// Hash of the admin password (hash_password).
@@ -430,6 +462,7 @@ impl Default for Settings {
             station_name: "MagicDAB".into(),
             description: String::new(),
             device: DeviceConfig::default(),
+            receivers: Vec::new(),
             gain: GainMode::Software,
             ppm: 0,
             admin_password_hash: None,
@@ -543,6 +576,9 @@ impl Settings {
         // position from the phone's GPS; frpc comes with the app)
         self.chat_enabled = false;
         self.channel_maps.clear();
+        // The current Android USB bridge opens one RTL-SDR descriptor only.
+        // Multi-stick USB support is a separate Android milestone.
+        self.receivers.clear();
         // (no serial port or gpsd on a phone)
         if matches!(self.gps.source, crate::gps::GpsSource::Serial | crate::gps::GpsSource::Gpsd) {
             self.gps.source = crate::gps::GpsSource::Phone;

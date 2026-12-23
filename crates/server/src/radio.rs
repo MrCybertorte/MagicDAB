@@ -870,6 +870,9 @@ impl Radio {
             .or_else(|| self.service_list.ensembles.first().map(|e| e.channel.clone()))
             .unwrap_or_else(|| "5C".into());
         self.tune(&start_channel);
+        // Additional physical receivers are persistent slots next to receiver 0.
+        // They are independent of ETI/EDI channel maps and listener side slots.
+        self.start_configured_receivers();
         // (without a working input - a stick not plugged in, a driver not
         // started yet - it would find nothing: it starts once the input works)
         if self.service_list.ensembles.is_empty()
