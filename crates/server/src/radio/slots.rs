@@ -255,6 +255,7 @@ pub struct Slot {
     tii: Option<Value>,
     tii_codes: Vec<magicdab_dab::tii::TiiCode>,
     tii_count: HashMap<String, u32>,
+    tii_confirmed: Vec<String>,
     spectrum_on: bool,
     /// The ensemble of a stream changed (first, last time): into the service
     /// list once it is stable, as the main receiver's (slots_service_list).
@@ -760,6 +761,7 @@ impl Radio {
             tii: None,
             tii_codes: Vec::new(),
             tii_count: HashMap::new(),
+            tii_confirmed: Vec::new(),
             spectrum_on: false,
         })
     }
@@ -971,13 +973,29 @@ impl Radio {
             let Some((first, last)) = e.slot.list_dirty else { continue };
             if last.elapsed() > Duration::from_secs(5) || first.elapsed() > Duration::from_secs(30) {
                 e.slot.list_dirty = None;
-                due.push((e.channel.clone(), e.slot.frequency, e.slot.ensemble.clone(), e.slot.signal.snr));
+                due.push((
+                    e.channel.clone(),
+                    e.slot.frequency,
+                    e.slot.ensemble.clone(),
+                    e.slot.signal.snr,
+                    e.kind,
+                    e.slot.receiver_id.clone(),
+                    e.slot.receiver_label.clone(),
+                    e.slot.tii_confirmed.clone(),
+                ));
             }
         }
         let mut changed = false;
         let mapped = self.mapped_channels();
-        for (channel, frequency, ens, snr) in due {
-            changed |= self.service_list.update(&channel, frequency, &ens, snr);
+        for (channel, frequency, ens, snr, kind, receiver_id, receiver_label, tii) in due {
+            if kind == Kind::Tuner {
+                changed |= self.service_list.update_from(&channel, frequency, &ens, snr, &receiver_id, &receiver_label);
+                if let Some(eid) = ens.eid {
+                    changed |= self.service_list.heard_from(&channel, eid, &receiver_id, &receiver_label, snr, &tii);
+                }
+            } else {
+                changed |= self.service_list.update(&channel, frequency, &ens, snr);
+            }
             if let (Some(eid), true) = (ens.eid, mapped.iter().any(|m| m.eq_ignore_ascii_case(&channel))) {
                 changed |= self.service_list.alone(&channel, eid);
             }
@@ -1230,6 +1248,8 @@ impl Radio {
 
     /// An event of the receiver of a side slot.
     pub(super) fn on_slot_rx(&mut self, id: u32, ev: RxEvent) {
+        let Some(channel_name) = self.slots.get(id).map(|e| e.channel.clone()) else { return };
+        let other_eids = self.eids_on_channel(&channel_name);
         let Some(Entry { channel, slot: s, kind, .. }) = self.slots.get_mut(id) else { return };
         let channel = channel.as_str();
         match ev {
@@ -1432,7 +1452,77 @@ impl Radio {
                     self.store_slide_key(k, &h, &data);
                 }
             }
-            RxEvent::Retuned | RxEvent::Tii { .. } | RxEvent::Spectrum { .. } | RxEvent::ServiceStopped { .. } | RxEvent::Eti(_) => {}
+            RxEvent::Tii { codes, pairs } => {
+                if matches!(&s.input, Input::Tuner(_) | Input::Recording(_)) {
+                    s.tii_codes = codes;
+                    let decoded: Vec<String> = s.tii_codes.iter().map(|c| format!("{}-{}", c.main, c.sub)).collect();
+                    s.tii_confirmed = if s.signal.synced {
+                        crate::servicelist::confirm_tii(&mut s.tii_count, &decoded)
+                    } else {
+                        Vec::new()
+                    };
+                    if let (Some(eid), Kind::Tuner) = (s.ensemble.eid, *kind) {
+                        if self.service_list.heard_from(
+                            channel,
+                            eid,
+                            &s.receiver_id,
+                            &s.receiver_label,
+                            s.signal.snr,
+                            &s.tii_confirmed,
+                        ) {
+                            self.service_list.save(&self.data_dir);
+                            self.hub.broadcast_all(text(&self.service_list_json()));
+                        }
+                    }
+                    s.tii = Some(super::rx::tii_view(
+                        &self.txdb,
+                        self.settings.location.as_ref(),
+                        &s.tii_codes,
+                        s.ensemble.eid.unwrap_or(0),
+                        &other_eids,
+                        s.ensemble.ecc,
+                        s.frequency,
+                    ));
+                    self.hub.broadcast(text(s.tii.as_ref().unwrap()), |c| c.slot == id);
+                    let pm = json!({"type": "tiiPairs", "pairs": pairs.iter().map(|p| r1(*p)).collect::<Vec<_>>()});
+                    self.hub.broadcast(text(&pm), |c| c.slot == id && c.subs.tii_pairs);
+                }
+            }
+            RxEvent::Spectrum { spectrum, null, freq_offset, constellation, impulse, advance, noise } => {
+                if matches!(&s.input, Input::Tuner(_) | Input::Recording(_)) {
+                    let n = spectrum.len();
+                    let k = impulse.len();
+                    let mut payload = Vec::with_capacity(n * 8 + constellation.len() * 8 + k * 4);
+                    for src in [&spectrum, &null] {
+                        for i in 0..n {
+                            let v = src[(i + n / 2) % n];
+                            payload.extend_from_slice(&(10.0 * v.max(1e-20).log10()).to_le_bytes());
+                        }
+                    }
+                    for c in &constellation {
+                        payload.extend_from_slice(&c.re.to_le_bytes());
+                        payload.extend_from_slice(&c.im.to_le_bytes());
+                    }
+                    for j in 0..k {
+                        payload.extend_from_slice(&(10.0 * impulse[(j + k / 2) % k].max(1e-20).log10()).to_le_bytes());
+                    }
+                    let has_null = null.iter().any(|&v| v > 0.0);
+                    let h = json!({
+                        "frequency": s.frequency,
+                        "offset": freq_offset,
+                        "bins": n,
+                        "rate": 2_048_000,
+                        "null": has_null,
+                        "points": constellation.len(),
+                        "taps": k,
+                        "advance": advance,
+                        "guard": T_G,
+                        "noise": r1(10.0 * noise.max(1e-20).log10()),
+                    });
+                    self.hub.broadcast(binary(BIN_SPECTRUM, &h, &payload), |c| c.subs.spectrum && c.slot == id);
+                }
+            }
+            RxEvent::Retuned | RxEvent::ServiceStopped { .. } | RxEvent::Eti(_) => {}
         }
     }
 }
