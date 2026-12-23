@@ -1461,18 +1461,9 @@ impl Radio {
                     } else {
                         Vec::new()
                     };
-                    if let (Some(eid), Kind::Tuner) = (s.ensemble.eid, *kind) {
-                        if self.service_list.heard_from(
-                            channel,
-                            eid,
-                            &s.receiver_id,
-                            &s.receiver_label,
-                            s.signal.snr,
-                            &s.tii_confirmed,
-                        ) {
-                            self.service_list.save(&self.data_dir);
-                            self.hub.broadcast_all(text(&self.service_list_json()));
-                        }
+                    if *kind == Kind::Tuner && s.ensemble.eid.is_some() {
+                        let now = Instant::now();
+                        s.list_dirty = Some((s.list_dirty.map_or(now, |d| d.0), now));
                     }
                     s.tii = Some(super::rx::tii_view(
                         &self.txdb,
