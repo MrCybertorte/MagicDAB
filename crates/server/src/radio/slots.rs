@@ -54,6 +54,8 @@ pub enum Kind {
     Stream,
     /// IQ recording: OFDM demodulation too.
     Recording,
+    /// A configured physical tuner, kept open independently of listeners.
+    Tuner,
     /// A DX recording (an .eti file, dxrec.rs) a listener plays back for a
     /// while; not a channel others join.
     Playback,
@@ -61,10 +63,10 @@ pub enum Kind {
 
 impl Kind {
     fn linger(self) -> Duration {
-        if self == Kind::Playback {
-            PLAYBACK_LINGER
-        } else {
-            LINGER
+        match self {
+            Kind::Playback => PLAYBACK_LINGER,
+            Kind::Tuner => Duration::MAX,
+            Kind::Stream | Kind::Recording => LINGER,
         }
     }
 }
@@ -120,7 +122,7 @@ impl<T> Table<T> {
         let recordings = self.entries.iter().filter(|e| e.kind == Kind::Recording).count();
         let recordings_full = kind == Kind::Recording && recordings >= MAX_RECORDINGS;
         // (an admin's playback of a DX recording takes no place of the listeners')
-        let full = self.entries.iter().filter(|e| e.kind != Kind::Playback).count() >= limit;
+        let full = self.entries.iter().filter(|e| matches!(e.kind, Kind::Stream | Kind::Recording)).count() >= limit;
         if !full && !recordings_full {
             return Place::New { evict: None };
         }
@@ -128,6 +130,7 @@ impl<T> Table<T> {
         let spare = self
             .entries
             .iter()
+            .filter(|e| matches!(e.kind, Kind::Stream | Kind::Recording))
             .filter(|e| e.idle_since.is_some_and(|t| now.duration_since(t) >= SPARE_AFTER))
             .filter(|e| !recordings_full || e.kind == Kind::Recording)
             .min_by_key(|e| e.idle_since);
@@ -193,7 +196,7 @@ impl<T> Table<T> {
     /// Notes which slots nobody listens to (`listeners`: clients per slot) and
     /// closes those unused for `LINGER`: they are returned.
     pub fn sweep(&mut self, listeners: &HashMap<u32, usize>, now: Instant) -> Vec<Entry<T>> {
-        for e in self.entries.iter_mut() {
+        for e in self.entries.iter_mut().filter(|e| e.kind != Kind::Tuner) {
             if listeners.get(&e.id).copied().unwrap_or(0) > 0 {
                 e.idle_since = None;
             } else if e.idle_since.is_none() {
@@ -203,7 +206,7 @@ impl<T> Table<T> {
         // (Rust 1.85, as in Debian 13, has no extract_if)
         let (closed, open) = std::mem::take(&mut self.entries)
             .into_iter()
-            .partition(|e| e.idle_since.is_some_and(|t| now.duration_since(t) >= e.kind.linger()));
+            .partition(|e| e.kind != Kind::Tuner && e.idle_since.is_some_and(|t| now.duration_since(t) >= e.kind.linger()));
         self.entries = open;
         closed
     }
@@ -213,6 +216,8 @@ impl<T> Table<T> {
 enum Input {
     Stream(EtiInput),
     Recording(Box<dyn InputDevice>),
+    /// A physical SDR configured as an additional receiver.
+    Tuner(Box<dyn InputDevice>),
     /// A DX recording played back (dxrec.rs).
     File(crate::dxrec::Player),
 }
@@ -222,6 +227,9 @@ pub struct Slot {
     /// Address of the channel map it plays (a changed one closes the slot).
     url: String,
     frequency: u32,
+    /// Empty for transient ETI/EDI, IQ and playback slots.
+    receiver_id: String,
+    receiver_label: String,
     rx: ReceiverHandle,
     input: Input,
     ensemble: Arc<Ensemble>,
@@ -245,6 +253,9 @@ pub struct Slot {
     side: Option<Receiver<Side>>,
     side_signal: Option<Value>,
     tii: Option<Value>,
+    tii_codes: Vec<magicdab_dab::tii::TiiCode>,
+    tii_count: HashMap<String, u32>,
+    spectrum_on: bool,
     /// The ensemble of a stream changed (first, last time): into the service
     /// list once it is stable, as the main receiver's (slots_service_list).
     list_dirty: Option<(Instant, Instant)>,
@@ -264,7 +275,7 @@ impl Slot {
     pub fn stats_parts(&self) -> (&ReceiverHandle, &AudioHub, Option<u64>, &Ensemble) {
         let bytes = match &self.input {
             Input::Stream(e) => Some(e.bytes.load(std::sync::atomic::Ordering::Relaxed)),
-            Input::Recording(_) | Input::File(_) => None,
+            Input::Recording(_) | Input::Tuner(_) | Input::File(_) => None,
         };
         (&self.rx, &self.audio, bytes, &self.ensemble)
     }
@@ -280,11 +291,13 @@ impl Slot {
                 _ => "edi",
             },
             Input::Recording(_) => "file",
+            Input::Tuner(_) => "tuner",
             Input::File(_) => "playback",
         });
         v["frequency"] = json!(self.frequency);
         v["connected"] = json!(match &self.input {
             Input::Stream(e) => e.connected.load(std::sync::atomic::Ordering::Relaxed),
+            Input::Tuner(d) | Input::Recording(d) => d.status().connected,
             _ => true,
         });
         let mut sig = self.signal_json();
@@ -304,7 +317,7 @@ impl Slot {
 
     fn device(&self) -> DeviceStatus {
         match &self.input {
-            Input::Recording(d) => d.status(),
+            Input::Recording(d) | Input::Tuner(d) => d.status(),
             // (as the main receiver shows a stream without a tuner)
             Input::Stream(_) => DeviceStatus { kind: "none".into(), name: "-".into(), connected: true, ..Default::default() },
             Input::File(p) => {
@@ -720,6 +733,8 @@ impl Radio {
         Ok(Slot {
             url,
             frequency,
+            receiver_id: String::new(),
+            receiver_label: String::new(),
             rx,
             input,
             ensemble: Arc::new(Ensemble::default()),
@@ -743,6 +758,9 @@ impl Radio {
             side: None,
             side_signal: None,
             tii: None,
+            tii_codes: Vec::new(),
+            tii_count: HashMap::new(),
+            spectrum_on: false,
         })
     }
 
@@ -762,6 +780,8 @@ impl Radio {
         Ok(Slot {
             url: player.name.clone(),
             frequency,
+            receiver_id: String::new(),
+            receiver_label: String::new(),
             rx,
             input: Input::File(player),
             ensemble: Arc::new(Ensemble::default()),
@@ -828,7 +848,7 @@ impl Radio {
             .iter()
             .filter_map(|e| {
                 // (a playback is the admin's, not of the channel map)
-                if e.kind == Kind::Playback {
+                if matches!(e.kind, Kind::Playback | Kind::Tuner) {
                     return None;
                 }
                 let url = self.settings.channel_maps.iter().find(|m| m.channel.eq_ignore_ascii_case(&e.channel)).map(|m| m.url.as_str());
@@ -881,6 +901,11 @@ impl Radio {
         let max = self.settings.max_services.max(1);
         for e in self.slots.iter_mut() {
             let (id, s) = (e.id, &mut e.slot);
+            let spectrum = self.hub.any(|c| c.slot == id && c.subs.spectrum);
+            if spectrum != s.spectrum_on {
+                s.rx.send(RxCommand::Spectrum(spectrum));
+                s.spectrum_on = spectrum;
+            }
             let wanted = self.hub.wanted_services(id);
             s.wants = wanted.iter().map(|(k, o, p)| (*k, (*o, *p))).collect();
             let mut keys: Vec<ServiceKey> = wanted.iter().map(|w| w.0).filter(|k| s.ensemble.services.contains_key(&k.sid)).collect();
@@ -929,12 +954,16 @@ impl Radio {
         v["channel"] = json!(e.channel);
         v["frequency"] = json!(s.frequency);
         v["device"] = json!(s.device());
-        v["input"] = json!(if matches!(s.input, Input::Recording(_)) { "rf" } else { "eti" });
+        v["input"] = json!(if matches!(s.input, Input::Recording(_) | Input::Tuner(_)) { "rf" } else { "eti" });
         v["etiConnected"] = match &s.input {
             Input::Stream(i) => json!(i.connected.load(Ordering::Relaxed)),
             Input::File(_) => json!(true),
-            Input::Recording(_) => Value::Null,
+            Input::Recording(_) | Input::Tuner(_) => Value::Null,
         };
+        if !s.receiver_id.is_empty() {
+            v["receiverId"] = json!(s.receiver_id);
+            v["receiverLabel"] = json!(s.receiver_label);
+        }
         // the DX recording played back here (dxrec.rs)
         v["playback"] = json!(s.playback_name());
         v["playbackInfo"] = json!(s.playback_info());
@@ -969,7 +998,10 @@ impl Radio {
             return;
         }
         if self.scan.is_none() {
-            if let Some(id) = self.channel.as_deref().and_then(|c| self.slots.find(c)).map(|e| e.id) {
+            if let Some(id) = self.channel.as_deref().and_then(|c| self.slots.find(c))
+                .filter(|e| e.kind != Kind::Tuner)
+                .map(|e| e.id)
+            {
                 self.close_slot(id, "the main receiver tuned to it", true);
             }
         }
@@ -1152,7 +1184,7 @@ impl Radio {
                 s.ensemble_msg = None;
                 s.ensemble_changed = Instant::now();
                 // (the stations of a stream go to the list of all stations too)
-                if *kind == Kind::Stream && s.ensemble.eid.is_some() {
+                if matches!(*kind, Kind::Stream | Kind::Tuner) && s.ensemble.eid.is_some() {
                     let now = Instant::now();
                     s.list_dirty = Some((s.list_dirty.map_or(now, |d| d.0), now));
                 }
